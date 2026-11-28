@@ -4,8 +4,10 @@ Check your mobile app for App Store and Google Play rejection risks from Claude 
 OpenAI Codex. You need a free MavenHandle account; you can create one when you first connect.
 
 What the agent can do: list your apps, add one, start a scan (it uses your account's
-monthly scans) and read the results with the next step. It cannot pay, download builds or
-fixed code, or send anything to the stores. Paid work is done on mavenhandle.com.
+monthly scans) and read the results with the next step. If you tick store access when you
+connect, it can also build a paid app and upload it to Google Play internal testing or
+TestFlight. It cannot pay, download builds or fixed code, or send a build for review or to
+production. Paid work is done on mavenhandle.com.
 Disconnect any time under Account → Connected coding agents.
 
 ## Claude Code
@@ -33,6 +35,17 @@ url = "https://mavenhandle.com/api/agent/v1/mcp"
 ```
 
 and run `codex mcp login mavenhandle`.
+
+## Other agents
+
+Install only the skill with the open `skills` CLI:
+
+```
+npx skills add mavenhandle/agent-plugin --skill mavenhandle-launch
+```
+
+The skill needs the MCP server too. Add `https://mavenhandle.com/api/agent/v1/mcp` as a
+remote (streamable HTTP) MCP server in your agent, and sign in when it asks.
 
 ## What is in this plugin
 
