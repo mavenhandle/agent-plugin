@@ -1,0 +1,19 @@
+{
+  "expo": {
+    "name": "Expo Demo",
+    "slug": "expo-demo",
+    "ios": {
+      "bundleIdentifier": "com.example.expodemo",
+      "config": { "usesNonExemptEncryption": false },
+      "infoPlist": {
+        "NSCameraUsageDescription": "Scan QR codes.",
+        "NSLocationWhenInUseUsageDescription": "Show nearby stores.",
+        "NSAppTransportSecurity": { "NSAllowsArbitraryLoads": true }
+      }
+    },
+    "plugins": [
+      "expo-camera",
+      ["expo-build-properties", { "android": { "targetSdkVersion": 35 } }]
+    ]
+  }
+}

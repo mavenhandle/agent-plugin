@@ -1,0 +1,8 @@
+apply plugin: 'com.android.application'
+android {
+    namespace "com.example.wrapper"
+    compileSdk rootProject.ext.compileSdkVersion
+    defaultConfig {
+        targetSdkVersion rootProject.ext.targetSdkVersion
+    }
+}

@@ -1,0 +1,9 @@
+{
+  "appId": "com.example.wrapper",
+  "appName": "Wrapper Demo",
+  "webDir": "dist",
+  "server": {
+    "url": "https://wrapper-demo.example.com",
+    "cleartext": true
+  }
+}
