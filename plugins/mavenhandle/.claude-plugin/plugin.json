@@ -1,6 +1,6 @@
 {
   "name": "mavenhandle",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "description": "Scan your mobile app for App Store and Google Play rejection risks and see what to do next, from your coding agent.",
   "author": {
     "name": "MavenHandle",

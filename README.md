@@ -4,10 +4,12 @@ Check your mobile app for App Store and Google Play rejection risks from Claude 
 OpenAI Codex. You need a free MavenHandle account; you can create one when you first connect.
 
 What the agent can do: list your apps, add one, start a scan (it uses your account's
-monthly scans) and read the results with the next step. If you tick store access when you
-connect, it can also build a paid app and upload it to Google Play internal testing or
-TestFlight. It cannot pay, download builds or fixed code, or send a build for review or to
-production. Paid work is done on mavenhandle.com.
+monthly scans) and read the results with the next step. Every blocker and critical finding
+comes with what is wrong, why, and what to change where, so the agent can fix it in your
+code. If you tick store access when you connect, it can also build an app whose store
+delivery is set up and upload it to Google Play internal testing or TestFlight. It cannot
+pay, download builds or fixed code, or send a build for review or to production. Those
+steps are done on mavenhandle.com.
 Disconnect any time under Account → Connected coding agents.
 
 ## Claude Code
