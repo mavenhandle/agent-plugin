@@ -35,7 +35,7 @@ Never ask for a password, API key or token in the chat, and never write one into
 ## Credits
 
 Each tool call that succeeds uses the account's agent credits: a read (`list_apps`,
-`get_app`, `list_builds`) 1, `add_app` 1, `scan_app` 10, `start_build` 20,
+`get_app`, `export_issues`, `list_builds`) 1, `add_app` 1, `scan_app` 10, `start_build` 20,
 `upload_to_play_internal` 10, `stop_build` 0. A refused or failed call costs nothing.
 Every account gets 100 free credits a month. So call `get_app` when you need the answer,
 not in a tight loop: wait a few minutes between checks on a running scan or build.
@@ -70,6 +70,12 @@ Each finding has a `title`, `severity` and `area`. When `details_locked` is fals
 has `explanation`, `how_to_fix` and `where` (a file and line). When it is true, only the
 title is shown: the full detail is in the paid report, and `unlock_full_report` gives its
 price and link. Show that link and price exactly as given.
+
+If the user wants the issues as a file, for example to share with their developers, call
+`export_issues` with `format` `markdown` (the default) or `csv`. It returns `filename` and
+`content`: write `content` to that filename where the user asks, and do not paste the whole
+file into the chat. It works only when the full report is unlocked. If it is refused, show
+the user the `buy_on` link from the refusal.
 
 ## 5. Fix what you can, in the user's code
 
