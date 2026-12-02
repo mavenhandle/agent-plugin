@@ -5,16 +5,64 @@
 // Zero dependencies, Node 18+. Reads files only: it never runs project code,
 // never installs anything and never uses the network.
 //
-//   node precheck.mjs [projectDir] [--json]   one-shot report (exit 1 if blockers)
+//   node precheck.mjs [projectDir] [--json|--markdown] [--fail-on blocker|warning|never]
+//                                             one-shot report (exit 1 if blockers)
 //   node precheck.mjs --mcp                   stdio MCP server, tool `precheck_app`
 
-import { readdirSync, readFileSync, statSync, lstatSync } from 'node:fs';
+import { readdirSync, readFileSync, statSync, lstatSync, realpathSync } from 'node:fs';
 import { join, relative, resolve, basename, extname, sep } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { pathToFileURL, fileURLToPath } from 'node:url';
 
-export const VERSION = '1.5.0';
+export const VERSION = '1.6.0';
 export const MORE_URL = 'https://mavenhandle.com';
-const FOOTER = `Full scan, fixes and builds: ${MORE_URL}`;
+// What these local file checks do not look at; said once, in the closing line.
+export const NOT_COVERED = Object.freeze([
+  'App Store privacy labels and the Play Data safety form',
+  'store listing and metadata',
+  'deeper code paths and third-party SDK behaviour',
+]);
+const UTM_MEDIUMS = new Set(['cli', 'mcp', 'skill', 'action']);
+
+/** Where the run came from, for the link's utm_medium. */
+export function utmMedium({ mode = 'cli', env = {}, scriptPath = '' } = {}) {
+  if (mode === 'mcp') return 'mcp';
+  const forced = String(env.PRECHECK_UTM_MEDIUM || '').toLowerCase();
+  if (UTM_MEDIUMS.has(forced)) return forced;
+  // Run by a coding agent from an installed skill directory.
+  const agent = env.CLAUDECODE || Object.keys(env).some((k) => k.startsWith('CODEX_'));
+  if (agent && /[\\/]skills[\\/]app-store-precheck[\\/]/.test(scriptPath) && !/[\\/]node_modules[\\/]/.test(scriptPath)) return 'skill';
+  return 'cli';
+}
+
+export function moreInfo(medium = 'cli') {
+  const m = UTM_MEDIUMS.has(medium) ? medium : 'cli';
+  return {
+    url: `${MORE_URL}/?utm_source=precheck&utm_medium=${m}`,
+    notCovered: [...NOT_COVERED],
+  };
+}
+
+export function closingLine(medium) {
+  const more = moreInfo(medium);
+  return `Not checked here: ${NOT_COVERED.join('; ')}. MavenHandle's full scan goes further: ${more.url}`;
+}
+
+// Public mavenhandle.com pages on a finding's topic (each checked to return
+// 200 with real content on 2026-12-02). Add one only after checking it.
+const LEARN_MORE = {
+  'remote-content-loader': 'https://mavenhandle.com/blog/apple-2-5-19-ai-builder-wrapper-rejections',
+  'ats-arbitrary-loads': 'https://mavenhandle.com/app-compliance/insecure-network-transport',
+  'unused-usage-description': 'https://mavenhandle.com/app-compliance/ios-usage-description-strings',
+  'missing-usage-description': 'https://mavenhandle.com/app-compliance/ios-usage-description-strings',
+  'default-usage-description': 'https://mavenhandle.com/app-permission-clearance/camera-permission-usage-description-rejection',
+  'privacy-manifest-missing': 'https://mavenhandle.com/app-compliance/ios-privacy-manifest-compliance',
+  'privacy-manifest-undeclared-api': 'https://mavenhandle.com/app-permission-clearance/required-reason-api-privacy-manifest',
+  'privacy-manifest-expo': 'https://mavenhandle.com/app-compliance/ios-privacy-manifest-compliance',
+  'export-compliance-key-missing': 'https://mavenhandle.com/launch-readiness-audit/app-store-connect-export-compliance-audit',
+  'android-target-api': 'https://mavenhandle.com/app-compliance/google-play-target-api-level',
+  'asc-age-rating-questions': 'https://mavenhandle.com/app-publishing/app-store-age-rating-shared-location-dating',
+};
+const learnMoreUrl = (id, medium) => (LEARN_MORE[id] ? `${LEARN_MORE[id]}?utm_source=precheck&utm_medium=${medium}&utm_content=${id}` : undefined);
 
 // ---------------------------------------------------------------------------
 // Dated facts. Re-read the source before changing a value.
@@ -193,6 +241,12 @@ export function parsePlist(xml) {
   try { return value(); } catch { return null; }
 }
 
+/** Major Expo SDK from a package.json range such as "~51.0.28", or null. */
+export function expoSdkMajor(range) {
+  const m = typeof range === 'string' ? /(\d+)\.\d+/.exec(range) || /^\D*(\d+)\D*$/.exec(range) : null;
+  return m ? Number(m[1]) : null;
+}
+
 // ---------------------------------------------------------------------------
 // JS/TS config reading without running it
 // ---------------------------------------------------------------------------
@@ -319,12 +373,79 @@ const RRA_EVIDENCE = {
 };
 const shortCategory = (c) => c.replace('NSPrivacyAccessedAPICategory', '');
 
+// Purpose strings a dependency needs. Only keys its own docs say are required
+// (Expo: the key its config plugin writes; Capacitor/Flutter: the plugin README).
+// Apple's key reference: "This key is required if your app uses APIs that
+// access ..." Without it App Store Connect reports ITMS-90683 (Missing Purpose
+// String) and the app fails or crashes when it asks for access.
+const keyDoc = (k) => `https://developer.apple.com/documentation/bundleresources/information-property-list/${k.toLowerCase()}`;
+const PURPOSE_DEPS = [
+  // Expo modules (keys from each module's config plugin, read 2026-12-02).
+  { dep: 'expo-camera', keys: ['NSCameraUsageDescription'], kind: 'expo' },
+  { dep: 'expo-image-picker', keys: ['NSPhotoLibraryUsageDescription', 'NSCameraUsageDescription'], kind: 'expo' },
+  { dep: 'expo-location', keys: ['NSLocationWhenInUseUsageDescription'], kind: 'expo' },
+  { dep: 'expo-av', keys: ['NSMicrophoneUsageDescription'], kind: 'expo' },
+  { dep: 'expo-audio', keys: ['NSMicrophoneUsageDescription'], kind: 'expo' },
+  { dep: 'expo-contacts', keys: ['NSContactsUsageDescription'], kind: 'expo' },
+  { dep: 'expo-media-library', keys: ['NSPhotoLibraryUsageDescription'], kind: 'expo' },
+  { dep: 'expo-calendar', keys: ['NSCalendarsUsageDescription'], kind: 'expo' },
+  { dep: 'expo-tracking-transparency', keys: ['NSUserTrackingUsageDescription'], kind: 'expo' },
+  { dep: 'react-native-vision-camera', keys: ['NSCameraUsageDescription'], kind: 'expo' },
+  // Capacitor plugin docs (capacitorjs.com/docs/apis/camera, /geolocation).
+  { dep: '@capacitor/camera', keys: ['NSCameraUsageDescription', 'NSPhotoLibraryUsageDescription', 'NSPhotoLibraryAddUsageDescription'], kind: 'capacitor' },
+  { dep: '@capacitor/geolocation', keys: ['NSLocationWhenInUseUsageDescription', 'NSLocationAlwaysAndWhenInUseUsageDescription'], kind: 'capacitor' },
+  // Flutter plugin READMEs on pub.dev (microphone only when recording, so not required here).
+  { dep: 'image_picker', keys: ['NSPhotoLibraryUsageDescription', 'NSCameraUsageDescription'], kind: 'flutter' },
+  { dep: 'camera', keys: ['NSCameraUsageDescription', 'NSMicrophoneUsageDescription'], kind: 'flutter' },
+  { dep: 'geolocator', keys: ['NSLocationWhenInUseUsageDescription'], kind: 'flutter' },
+];
+
+// Expo config plugins: the option that sets each key, the default text the
+// plugin writes when neither the option nor ios.infoPlist sets it, and whether
+// prebuild applies the plugin without it being listed in app.json `plugins`
+// (@expo/prebuild-config legacyExpoPlugins / versioned plugins, applied when
+// the package is installed). `false` as an option value removes the key.
+const EXPO_PLUGINS = {
+  'expo-camera': { auto: true, opts: { NSCameraUsageDescription: 'cameraPermission', NSMicrophoneUsageDescription: 'microphonePermission' }, defaults: { NSCameraUsageDescription: 'Allow $(PRODUCT_NAME) to access your camera', NSMicrophoneUsageDescription: 'Allow $(PRODUCT_NAME) to access your microphone' } },
+  'expo-image-picker': { auto: true, opts: { NSPhotoLibraryUsageDescription: 'photosPermission', NSCameraUsageDescription: 'cameraPermission', NSMicrophoneUsageDescription: 'microphonePermission' }, defaults: { NSPhotoLibraryUsageDescription: 'Allow $(PRODUCT_NAME) to access your photos', NSCameraUsageDescription: 'Allow $(PRODUCT_NAME) to access your camera', NSMicrophoneUsageDescription: 'Allow $(PRODUCT_NAME) to access your microphone' } },
+  'expo-location': { auto: true, opts: { NSLocationWhenInUseUsageDescription: 'locationWhenInUsePermission' }, defaults: { NSLocationWhenInUseUsageDescription: 'Allow $(PRODUCT_NAME) to access your location' } },
+  'expo-av': { auto: true, opts: { NSMicrophoneUsageDescription: 'microphonePermission' }, defaults: { NSMicrophoneUsageDescription: 'Allow $(PRODUCT_NAME) to access your microphone' } },
+  'expo-audio': { auto: false, opts: { NSMicrophoneUsageDescription: 'microphonePermission' }, defaults: { NSMicrophoneUsageDescription: 'Allow $(PRODUCT_NAME) to access your microphone' } },
+  'expo-contacts': { auto: true, opts: { NSContactsUsageDescription: 'contactsPermission' }, defaults: { NSContactsUsageDescription: 'Allow $(PRODUCT_NAME) to access your contacts' } },
+  'expo-media-library': { auto: true, opts: { NSPhotoLibraryUsageDescription: 'photosPermission' }, defaults: { NSPhotoLibraryUsageDescription: 'Allow $(PRODUCT_NAME) to access your photos' } },
+  'expo-calendar': { auto: true, opts: { NSCalendarsUsageDescription: 'calendarPermission' }, defaults: { NSCalendarsUsageDescription: 'Allow $(PRODUCT_NAME) to access your calendars' } },
+  'expo-tracking-transparency': { auto: false, opts: { NSUserTrackingUsageDescription: 'userTrackingPermission' }, defaults: { NSUserTrackingUsageDescription: 'Allow this app to collect app-related data that can be used for tracking you or your device.' } },
+  'react-native-vision-camera': { auto: false, opts: { NSCameraUsageDescription: 'cameraPermissionText' }, defaults: { NSCameraUsageDescription: 'Allow $(PRODUCT_NAME) to access your camera' } },
+};
+const EXPO_PERMISSIONS_DOC = 'https://docs.expo.dev/guides/permissions/';
+
+// The app's own Swift / Objective-C asking for access.
+const NATIVE_PURPOSE_EVIDENCE = {
+  NSCameraUsageDescription: /AVCaptureDevice\s*\.\s*(?:requestAccess|authorizationStatus)\s*\(\s*for:\s*\.video\b|requestAccessForMediaType:\s*AVMediaTypeVideo\b/,
+  NSMicrophoneUsageDescription: /\brequestRecordPermission\b|AVCaptureDevice\s*\.\s*requestAccess\s*\(\s*for:\s*\.audio\b|requestAccessForMediaType:\s*AVMediaTypeAudio\b/,
+  NSLocationWhenInUseUsageDescription: /\brequestWhenInUseAuthorization\b/,
+  NSLocationAlwaysAndWhenInUseUsageDescription: /\brequestAlwaysAuthorization\b/,
+  NSContactsUsageDescription: /\bCNContactStore\b/,
+  NSPhotoLibraryUsageDescription: /PHPhotoLibrary\s*\.\s*requestAuthorization\b|\[PHPhotoLibrary\s+requestAuthorization/,
+  NSUserTrackingUsageDescription: /ATTrackingManager\s*\.\s*requestTrackingAuthorization\b|\[ATTrackingManager\s+requestTrackingAuthorization/,
+  NSBluetoothAlwaysUsageDescription: /\bCBCentralManager\s*\(|\[\[CBCentralManager\s+alloc\]|\bCBPeripheralManager\s*\(/,
+};
+
+// Libraries that use a required-reason API, from the PrivacyInfo.xcprivacy
+// each one ships (read from the published package, 2026-12-02).
+const RRA_DEPS = {
+  '@react-native-async-storage/async-storage': ['NSPrivacyAccessedAPICategoryFileTimestamp'],
+  'expo-file-system': ['NSPrivacyAccessedAPICategoryFileTimestamp', 'NSPrivacyAccessedAPICategoryDiskSpace'],
+  'expo-media-library': ['NSPrivacyAccessedAPICategoryFileTimestamp'],
+};
+const EXPO_PRIVACY_DOC = 'https://docs.expo.dev/guides/apple-privacy/';
+
 // ---------------------------------------------------------------------------
 // The check
 // ---------------------------------------------------------------------------
 const SEVERITY_ORDER = { blocker: 0, warning: 1, info: 2 };
 
-export function runPrecheck(dir, { now = new Date() } = {}) {
+export function runPrecheck(dir, { now = new Date(), medium = 'cli' } = {}) {
   const root = resolve(dir || '.');
   const st = (() => { try { return statSync(root); } catch { return null; } })();
   if (!st || !st.isDirectory()) throw new Error(`Not a directory: ${root}`);
@@ -377,6 +498,7 @@ export function runPrecheck(dir, { now = new Date() } = {}) {
   const pubspec = has('pubspec.yaml') ? readText(root, 'pubspec.yaml') || '' : '';
   const isFlutter = /^\s*flutter\s*:/m.test(pubspec);
   const xcodeprojs = dirs.filter((d) => d.endsWith('.xcodeproj'));
+  const hasNativeIos = xcodeprojs.length > 0;
   const gradleFiles = files.filter((f) => /(^|\/)[^/]*\.gradle(\.kts)?$/.test(f));
   const types = [];
   if (isCapacitor) types.push('Capacitor');
@@ -498,6 +620,88 @@ export function runPrecheck(dir, { now = new Date() } = {}) {
     }
   }
 
+  // --- rule: purpose strings a dependency or the app's own code needs ------
+  // Declared = a non-empty string in any Info.plist, pbxproj INFOPLIST_KEY_,
+  // expo.ios.infoPlist, or an Expo config plugin's option for that key.
+  const declaredKeys = new Set();
+  for (const p of plists) for (const [k, v] of Object.entries(p.dict)) if (typeof v === 'string' && v.trim()) declaredKeys.add(k);
+  const pluginOpt = (dep, key) => {
+    const meta = EXPO_PLUGINS[dep];
+    const entry = expoPlugins.find((x) => x.name === dep);
+    if (!meta || !entry || !entry.options || typeof entry.options !== 'object') return undefined;
+    return entry.options[meta.opts[key]];
+  };
+  for (const [dep, meta] of Object.entries(EXPO_PLUGINS)) {
+    for (const key of Object.keys(meta.opts)) {
+      const v = pluginOpt(dep, key);
+      if (typeof v === 'string' && v.trim()) declaredKeys.add(key);
+    }
+  }
+  // Which file iOS really reads: a committed native project wins over app.json.
+  const managedExpo = isExpo && !hasNativeIos;
+  const nativePlistSource = plists.some((p) => !p.expo);
+  const dynamicExpoConfig = has('app.config.js') || has('app.config.ts');
+  const needed = new Map(); // key -> [{ dep } | { file }]
+  const need = (key, why) => { if (!needed.has(key)) needed.set(key, []); needed.get(key).push(why); };
+  for (const r of PURPOSE_DEPS) {
+    if (!depNames.has(r.dep)) continue;
+    if (r.kind === 'capacitor' && !isCapacitor) continue;
+    if (r.kind === 'flutter' && !isFlutter) continue;
+    if (r.kind === 'expo' && !(isExpo || isReactNative)) continue;
+    for (const key of r.keys) need(key, { dep: r.dep, kind: r.kind });
+  }
+  if (hasNativeIos) {
+    for (const [key, re] of Object.entries(NATIVE_PURPOSE_EVIDENCE)) {
+      const hit = sourceMatches(re, true);
+      if (hit) need(key, { file: hit.file });
+    }
+  }
+  const defaultsByDep = new Map(); // dep -> [{ key, text }]
+  for (const [key, sources] of needed) {
+    if (declaredKeys.has(key)) continue;
+    const deps = sources.filter((x) => x.dep);
+    if (managedExpo) {
+      // Expo writes Info.plist at prebuild; a config plugin may fill the gap.
+      if (deps.some((x) => pluginOpt(x.dep, key) === false)) continue; // removed on purpose
+      const filler = deps.find((x) => EXPO_PLUGINS[x.dep] && (EXPO_PLUGINS[x.dep].auto || expoPlugins.some((e) => e.name === x.dep)));
+      if (filler) {
+        if (!defaultsByDep.has(filler.dep)) defaultsByDep.set(filler.dep, []);
+        defaultsByDep.get(filler.dep).push({ key, text: EXPO_PLUGINS[filler.dep].defaults[key] });
+        continue;
+      }
+    } else if (!nativePlistSource) {
+      continue; // no iOS project to read yet (for example before `npx cap add ios`)
+    }
+    const by = sources.map((x) => x.dep || x.file);
+    const unsure = managedExpo && dynamicExpoConfig;
+    const optHint = deps.map((x) => EXPO_PLUGINS[x.dep] && EXPO_PLUGINS[x.dep].opts[key] ? `["${x.dep}", { "${EXPO_PLUGINS[x.dep].opts[key]}": "..." }]` : null).find(Boolean);
+    add({
+      id: 'missing-usage-description', severity: unsure ? 'warning' : 'blocker',
+      file: managedExpo ? 'app.json' : (plists.find((p) => !p.expo && !p.buildSettings) || plists.find((p) => !p.expo) || { file: 'Info.plist' }).file,
+      what: `${by.join(', ')} ${by.length === 1 ? 'needs' : 'need'} ${key}, but no ${managedExpo ? 'app.json setting (ios.infoPlist or a config plugin option)' : 'Info.plist'} declares it.${unsure ? ' (app.config.js/ts was not read and may set it.)' : ''}`,
+      why: `Apple: "This key is required if your app uses APIs that access" the protected resource. App Store Connect reports ITMS-90683 (Missing Purpose String in Info.plist) for the build, and the app fails or crashes when it asks for access.`,
+      fix: managedExpo
+        ? `Add it in app.json: ${optHint ? `the plugin entry ${optHint} or ` : ''}expo.ios.infoPlist.${key}, with a sentence saying what the app does with it. Then rebuild.`
+        : `Add <key>${key}</key> with a string that says what the app does with it to the app target's Info.plist${isCapacitor ? ' (ios/App/App/Info.plist), then `npx cap sync`' : isFlutter ? ' (ios/Runner/Info.plist)' : ''}.`,
+      guideline: 'Apple ITMS-90683; Info.plist key reference',
+      ref: keyDoc(key),
+    });
+  }
+  for (const [dep, items] of defaultsByDep) {
+    const meta = EXPO_PLUGINS[dep];
+    const keys = items.map((i) => i.key);
+    const extraMic = dep === 'expo-camera' && !declaredKeys.has('NSMicrophoneUsageDescription') && pluginOpt(dep, 'NSMicrophoneUsageDescription') !== false && !keys.includes('NSMicrophoneUsageDescription');
+    const opts = keys.map((k) => `"${meta.opts[k]}": "<what the app does with it>"`).join(', ');
+    add({
+      id: 'default-usage-description', severity: 'warning', file: 'app.json',
+      what: `${dep} is installed and app.json does not set ${keys.join(', ')}, so at prebuild its config plugin${meta.auto ? ' (applied automatically)' : ''} writes the generic default: ${items.map((i) => `"${i.text}"`).join('; ')}.`,
+      why: 'The upload is accepted, but Apple asks that purpose strings "clearly and completely describe your use of the data" (5.1.1(ii)), and Expo\'s docs say the default messages "will most likely need to be tailored" for the app to be accepted.',
+      fix: `In app.json plugins: ["${dep}", { ${opts} }].${extraMic ? ' expo-camera also writes a default microphone string; if the app never records video with sound, add "microphonePermission": false.' : ''}`,
+      guideline: 'Apple 5.1.1(ii); Expo permissions',
+      ref: EXPO_PERMISSIONS_DOC,
+    });
+  }
+
   // --- rule: privacy manifest ----------------------------------------------
   const manifests = files.filter((f) => f.endsWith('.xcprivacy'));
   const declared = new Set();
@@ -512,7 +716,6 @@ export function runPrecheck(dir, { now = new Date() } = {}) {
     const hit = sourceMatches(re, true);
     if (hit) used.push({ cat, file: hit.file });
   }
-  const hasNativeIos = xcodeprojs.length > 0;
   if (hasNativeIos && manifests.length === 0) {
     add({
       id: 'privacy-manifest-missing', severity: used.length ? 'blocker' : 'warning', file: xcodeprojs[0],
@@ -539,13 +742,30 @@ export function runPrecheck(dir, { now = new Date() } = {}) {
       });
     }
   } else if (isExpo && !hasNativeIos && !(expo && expo.ios && expo.ios.privacyManifests)) {
+    const libs = Object.entries(RRA_DEPS).filter(([d]) => depNames.has(d));
+    const cats = [...new Set(libs.flatMap(([, c]) => c))];
+    const sdk = expoSdkMajor(rootDeps.expo);
+    // SDK 51+ templates turn on React Native's privacy manifest aggregation
+    // (Podfile :privacy_file_aggregation_enabled, unless
+    // apple.privacyManifestAggregationEnabled is "false"), which copies
+    // library declarations into the app's manifest at pod install.
+    const aggregated = sdk != null && sdk >= 51;
+    const libText = libs.map(([d, c]) => `${d} (${c.map(shortCategory).join(', ')})`).join(', ');
     add({
-      id: 'privacy-manifest-expo', severity: 'info', file: 'app.json',
-      what: 'expo.ios.privacyManifests is not set.',
-      why: 'Expo writes PrivacyInfo.xcprivacy at prebuild. If your own native code or a library without its own manifest uses a required-reason API, App Store Connect refuses the upload.',
-      fix: 'If App Store Connect reports a missing API declaration (ITMS-91053), add the category under expo.ios.privacyManifests.NSPrivacyAccessedAPITypes.',
+      id: 'privacy-manifest-expo', severity: libs.length && !aggregated ? 'warning' : 'info', file: 'app.json',
+      what: libs.length
+        ? `expo.ios.privacyManifests is not set, and these dependencies use required-reason APIs: ${libText}.`
+        : 'expo.ios.privacyManifests is not set.',
+      why: libs.length
+        ? (aggregated
+          ? `Expo SDK ${sdk} generates the iOS project with React Native's privacy manifest aggregation on, which copies these libraries' declarations into the app's PrivacyInfo.xcprivacy at pod install. Expo's docs still warn that Apple does not correctly parse every manifest shipped by static CocoaPods dependencies.`
+          : `${sdk != null ? `Expo SDK ${sdk}` : 'This Expo SDK'} does not aggregate library privacy manifests into the app's, and Expo's docs say Apple does not correctly parse every manifest shipped by static CocoaPods dependencies, so App Store Connect can report the categories as undeclared (ITMS-91053).`)
+        : 'Expo writes PrivacyInfo.xcprivacy at prebuild. If your own native code or a library without its own manifest uses a required-reason API, App Store Connect refuses the upload.',
+      fix: libs.length
+        ? `${aggregated ? 'If App Store Connect emails a missing API declaration (ITMS-91053), add' : 'Add'} ${cats.join(', ')} with the reason codes from each library's PrivacyInfo.xcprivacy under expo.ios.privacyManifests.NSPrivacyAccessedAPITypes.`
+        : 'If App Store Connect reports a missing API declaration (ITMS-91053), add the category under expo.ios.privacyManifests.NSPrivacyAccessedAPITypes.',
       guideline: 'Apple privacy manifest (required reason API)',
-      ref: RRA_DOC,
+      ref: libs.length ? EXPO_PRIVACY_DOC : RRA_DOC,
     });
   }
 
@@ -603,6 +823,7 @@ export function runPrecheck(dir, { now = new Date() } = {}) {
 
   if (truncated) notes.push(`Stopped after ${MAX_ENTRIES} files; point the check at the app folder for a complete result.`);
   findings.sort((a, b) => SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity]);
+  for (const f of findings) { const u = learnMoreUrl(f.id, medium); if (u) f.learn_more = u; }
   const count = (s) => findings.filter((f) => f.severity === s).length;
   return {
     tool: 'mavenhandle-app-store-precheck',
@@ -614,7 +835,7 @@ export function runPrecheck(dir, { now = new Date() } = {}) {
     summary: { blockers: count('blocker'), warnings: count('warning'), info: count('info'), filesScanned: files.length },
     findings,
     notes,
-    more: MORE_URL,
+    more: moreInfo(medium),
   };
 }
 
@@ -634,12 +855,13 @@ export function formatReport(r, { color = false } = {}) {
     lines.push(`  What: ${f.what}`);
     lines.push(`  Why:  ${f.why} [${f.guideline}]`);
     lines.push(`  Fix:  ${f.fix}`);
+    if (f.learn_more) lines.push(`  More: ${f.learn_more}`);
     lines.push('');
   }
   for (const n of r.notes) lines.push(`Note: ${n}`);
   const s = r.summary;
   lines.push(`${s.blockers} blocker${s.blockers === 1 ? '' : 's'}, ${s.warnings} warning${s.warnings === 1 ? '' : 's'}, ${s.info} info. Ran locally on ${s.filesScanned} files; nothing was uploaded.`);
-  lines.push(FOOTER);
+  lines.push(closingLine(r.more && r.more.url ? new URL(r.more.url).searchParams.get('utm_medium') : 'cli'));
   return lines.join('\n');
 }
 
@@ -649,7 +871,7 @@ export function formatReport(r, { color = false } = {}) {
 const TOOL = {
   name: 'precheck_app',
   title: 'App Store pre-check',
-  description: 'Check a local mobile app project (Xcode, Capacitor, Cordova, Expo/React Native, Flutter, Android) for common App Store and Google Play rejection causes. Reads files only, runs locally, needs no account.',
+  description: 'Check a local mobile app project (Xcode, Capacitor, Cordova, Expo/React Native, Flutter, Android) for common App Store and Google Play rejection causes: missing or default Info.plist purpose strings (ITMS-90683), privacy manifest gaps, remote website loaders (2.5.19), open ATS, Play target API level. Reads files only, runs locally, needs no account.',
   inputSchema: {
     type: 'object',
     properties: { path: { type: 'string', description: 'Absolute path to the app project folder.' } },
@@ -681,7 +903,7 @@ export function handleMcpMessage(msg) {
       const path = p.arguments && p.arguments.path;
       if (typeof path !== 'string' || !path.trim()) return reply({ content: [{ type: 'text', text: 'path is required: the absolute path to the app project folder.' }], isError: true });
       try {
-        const r = runPrecheck(path);
+        const r = runPrecheck(path, { medium: 'mcp' });
         return reply({ content: [{ type: 'text', text: formatReport(r) }], structuredContent: r, isError: false });
       } catch (e) {
         return reply({ content: [{ type: 'text', text: String(e && e.message || e) }], isError: true });
@@ -715,25 +937,93 @@ function serveMcp() {
 // ---------------------------------------------------------------------------
 // CLI
 // ---------------------------------------------------------------------------
-const USAGE = `Usage: node precheck.mjs [projectDir] [--json]
+const USAGE = `Usage: node precheck.mjs [projectDir] [--json | --markdown] [--fail-on blocker|warning|never]
        node precheck.mjs --mcp      (stdio MCP server, tool: precheck_app)
 
 Checks a mobile app project for common App Store and Google Play rejection
 causes. Local and read-only: no account, no network, project code is never run.
-Exit code: 0 no blockers, 1 blockers found, 2 usage error.`;
+--markdown prints a Markdown report (for a CI job summary).
+Exit code: 0 nothing at or above --fail-on (default: blocker), 1 found,
+2 usage error.`;
+
+export const FAIL_ON = Object.freeze(['blocker', 'warning', 'never']);
+
+/** Exit code for a result: 1 if any finding is at or above `failOn`. */
+export function exitCodeFor(r, failOn = 'blocker') {
+  if (failOn === 'never') return 0;
+  if (failOn === 'warning') return r.summary.blockers + r.summary.warnings > 0 ? 1 : 0;
+  return r.summary.blockers > 0 ? 1 : 0;
+}
+
+export function parseArgs(argv) {
+  const out = { json: false, markdown: false, failOn: 'blocker', dirs: [], error: null };
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === '--json') out.json = true;
+    else if (a === '--markdown') out.markdown = true;
+    else if (a === '--fail-on' || a.startsWith('--fail-on=')) {
+      const v = a === '--fail-on' ? argv[++i] : a.slice('--fail-on='.length);
+      if (!FAIL_ON.includes(v)) out.error = `--fail-on must be one of ${FAIL_ON.join(', ')}`;
+      else out.failOn = v;
+    } else if (a.startsWith('-')) out.error = `Unknown option ${a}`;
+    else out.dirs.push(a);
+  }
+  if (out.json && out.markdown) out.error = 'Use --json or --markdown, not both';
+  if (out.dirs.length > 1) out.error = 'Give one project folder';
+  return out;
+}
+
+const mdCell = (s) => String(s).replace(/\|/g, '\\|').replace(/\r?\n/g, ' ');
+
+export function formatMarkdown(r) {
+  const s = r.summary;
+  const icon = { blocker: 'Blocker', warning: 'Warning', info: 'Info' };
+  const lines = [];
+  lines.push('## App Store / Google Play pre-check');
+  lines.push('');
+  lines.push(`Detected: ${r.projectTypes.join(', ') || 'no mobile project found'}${r.platforms.length ? ` (${r.platforms.join(', ')})` : ''}. **${s.blockers} blocker${s.blockers === 1 ? '' : 's'}, ${s.warnings} warning${s.warnings === 1 ? '' : 's'}, ${s.info} info.**`);
+  lines.push('');
+  if (!r.findings.length) lines.push('No problems found by these checks.');
+  else {
+    lines.push('| Severity | Check | File | What |');
+    lines.push('|---|---|---|---|');
+    for (const f of r.findings) lines.push(`| ${icon[f.severity]} | \`${f.id}\` | \`${mdCell(f.file)}\` | ${mdCell(f.what)} |`);
+    lines.push('');
+    for (const f of r.findings.filter((x) => x.severity !== 'info')) {
+      lines.push(`<details><summary>${icon[f.severity]}: <code>${f.id}</code> in <code>${mdCell(f.file)}</code></summary>`);
+      lines.push('');
+      lines.push(`**Why:** ${f.why} [${f.guideline}]`);
+      lines.push('');
+      lines.push(`**Fix:** ${f.fix}`);
+      if (f.learn_more) { lines.push(''); lines.push(`More: ${f.learn_more}`); }
+      lines.push('');
+      lines.push('</details>');
+    }
+  }
+  for (const n of r.notes) { lines.push(''); lines.push(`Note: ${n}`); }
+  lines.push('');
+  lines.push(`Ran locally on ${s.filesScanned} files; nothing was uploaded. ${closingLine(new URL(r.more.url).searchParams.get('utm_medium'))}`);
+  return lines.join('\n');
+}
 
 function main(argv) {
   if (argv.includes('--mcp')) return serveMcp();
   if (argv.includes('--help') || argv.includes('-h')) { console.log(USAGE); return; }
   if (argv.includes('--version')) { console.log(VERSION); return; }
-  const unknown = argv.filter((a) => a.startsWith('-') && a !== '--json');
-  const dirs = argv.filter((a) => !a.startsWith('-'));
-  if (unknown.length || dirs.length > 1) { console.error(USAGE); process.exitCode = 2; return; }
+  const args = parseArgs(argv);
+  if (args.error) { console.error(`${args.error}\n\n${USAGE}`); process.exitCode = 2; return; }
   let r;
-  try { r = runPrecheck(dirs[0] || '.'); } catch (e) { console.error(e.message); process.exitCode = 2; return; }
-  if (argv.includes('--json')) console.log(JSON.stringify(r, null, 2));
+  const medium = utmMedium({ mode: 'cli', env: process.env, scriptPath: process.argv[1] || '' });
+  try { r = runPrecheck(args.dirs[0] || '.', { medium }); } catch (e) { console.error(e.message); process.exitCode = 2; return; }
+  if (args.json) console.log(JSON.stringify(r, null, 2));
+  else if (args.markdown) console.log(formatMarkdown(r));
   else console.log(formatReport(r, { color: process.stdout.isTTY && !process.env.NO_COLOR }));
-  process.exitCode = r.summary.blockers > 0 ? 1 : 0;
+  process.exitCode = exitCodeFor(r, args.failOn);
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) main(process.argv.slice(2));
+// Run as a script, also through a symlink such as npm's node_modules/.bin entry.
+const isMain = (() => {
+  if (!process.argv[1]) return false;
+  try { return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return import.meta.url === pathToFileURL(resolve(process.argv[1])).href; }
+})();
+if (isMain) main(process.argv.slice(2));

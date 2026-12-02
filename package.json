@@ -1,0 +1,56 @@
+{
+  "name": "@mavenhandle/app-store-precheck",
+  "version": "1.6.0",
+  "description": "Free local App Store and Google Play pre-submission check for Expo, React Native, Capacitor, Flutter, iOS and Android apps. CLI, MCP server and GitHub Action.",
+  "type": "module",
+  "bin": {
+    "app-store-precheck": "plugins/mavenhandle/skills/app-store-precheck/scripts/precheck.mjs"
+  },
+  "files": [
+    "plugins/mavenhandle/skills/app-store-precheck/scripts/precheck.mjs",
+    "plugins/mavenhandle/skills/app-store-precheck/SKILL.md",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "test": "node --test plugins/mavenhandle/skills/app-store-precheck/test/"
+  },
+  "keywords": [
+    "app store",
+    "app store rejection",
+    "app review",
+    "google play",
+    "pre-submission check",
+    "privacy manifest",
+    "info.plist",
+    "itms-90683",
+    "itms-91053",
+    "guideline 2.5.19",
+    "expo",
+    "react native",
+    "capacitor",
+    "cordova",
+    "flutter",
+    "ios",
+    "android",
+    "mcp",
+    "mcp-server",
+    "claude-code",
+    "codex",
+    "agent-skill"
+  ],
+  "homepage": "https://github.com/mavenhandle/agent-plugin#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/mavenhandle/agent-plugin.git"
+  },
+  "bugs": {
+    "url": "https://github.com/mavenhandle/agent-plugin/issues"
+  },
+  "license": "MIT",
+  "author": "MavenHandle (https://mavenhandle.com)",
+  "mcpName": "com.mavenhandle/app-store-precheck"
+}

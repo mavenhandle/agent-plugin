@@ -1,0 +1,14 @@
+{
+  "expo": {
+    "name": "Photo Notes",
+    "slug": "photo-notes",
+    "version": "1.0.0",
+    "ios": {
+      "bundleIdentifier": "com.example.photonotes",
+      "infoPlist": {
+        "NSAppTransportSecurity": { "NSAllowsArbitraryLoads": true }
+      }
+    },
+    "android": { "package": "com.example.photonotes" }
+  }
+}

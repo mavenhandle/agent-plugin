@@ -1,0 +1,48 @@
+name: App Store pre-check
+description: Check a mobile app (Expo, React Native, Capacitor, Flutter, iOS, Android) for common App Store and Google Play rejection causes.
+author: MavenHandle
+branding:
+  icon: check-circle
+  color: blue
+inputs:
+  path:
+    description: Folder of the app project to check (the one with app.json, capacitor.config.*, pubspec.yaml, ios/ or android/).
+    required: false
+    default: .
+  fail-on:
+    description: "Fail the step on findings at or above this severity: blocker, warning or never."
+    required: false
+    default: blocker
+outputs:
+  blockers:
+    description: Number of blockers found.
+    value: ${{ steps.precheck.outputs.blockers }}
+  warnings:
+    description: Number of warnings found.
+    value: ${{ steps.precheck.outputs.warnings }}
+runs:
+  using: composite
+  steps:
+    - name: Set up Node
+      uses: actions/setup-node@v4
+      with:
+        node-version: 20
+    - name: Run the pre-check
+      id: precheck
+      shell: bash
+      env:
+        PRECHECK_PATH: ${{ inputs.path }}
+        PRECHECK_FAIL_ON: ${{ inputs.fail-on }}
+        PRECHECK_UTM_MEDIUM: action
+        PRECHECK_SCRIPT: ${{ github.action_path }}/plugins/mavenhandle/skills/app-store-precheck/scripts/precheck.mjs
+      run: |
+        set +e
+        node "$PRECHECK_SCRIPT" "$PRECHECK_PATH" --fail-on never
+        code=$?
+        if [ "$code" -ne 0 ]; then exit "$code"; fi
+        node "$PRECHECK_SCRIPT" "$PRECHECK_PATH" --markdown --fail-on never >> "$GITHUB_STEP_SUMMARY"
+        node "$PRECHECK_SCRIPT" "$PRECHECK_PATH" --json --fail-on "$PRECHECK_FAIL_ON" > "$RUNNER_TEMP/precheck.json"
+        code=$?
+        node -e 'const r = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); console.log(`blockers=${r.summary.blockers}`); console.log(`warnings=${r.summary.warnings}`);' "$RUNNER_TEMP/precheck.json" >> "$GITHUB_OUTPUT"
+        if [ "$code" -eq 1 ]; then echo "::error title=App Store pre-check::Findings at or above '$PRECHECK_FAIL_ON'. See the job summary."; fi
+        exit "$code"

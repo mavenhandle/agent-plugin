@@ -1,0 +1,30 @@
+name: test
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        node: [18, 20, 22]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      - run: node --test plugins/mavenhandle/skills/app-store-precheck/test/
+  action:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run the action on a fixture
+        id: precheck
+        uses: ./
+        with:
+          path: plugins/mavenhandle/skills/app-store-precheck/test/fixtures/expo-camera-default
+          fail-on: blocker
+      - name: Check its outputs
+        run: test "${{ steps.precheck.outputs.blockers }}" = "0" && test "${{ steps.precheck.outputs.warnings }}" -ge 1

@@ -1,20 +1,56 @@
-# MavenHandle for coding agents
+# App Store pre-check: catch App Store and Google Play rejections before you submit
 
-## Free local pre-check (no account)
+A free, open-source **pre-submission check** for mobile apps. It reads an **Expo**,
+**React Native**, **Capacitor**, **Cordova**, **Flutter**, native iOS (Xcode) or Android
+project and reports common **App Store rejection** and **Google Play** upload causes:
+missing purpose strings (**ITMS-90683**), a missing or incomplete **privacy manifest**
+(required reason API, ITMS-91053), webview wrappers that load a remote website
+(**guideline 2.5.19** and 4.2), open App Transport Security, the Play target API level
+and more. One zero-dependency Node script: no account, no API key, nothing uploaded.
+Use it from the command line, as a coding-agent skill or MCP server, or in CI.
 
-Check a mobile app project for common App Store and Google Play rejection causes in
-seconds. One Node script, no dependencies, no account, no API key, nothing uploaded:
+## Quickstart
+
+Node 18 or newer:
+
+```
+npx github:mavenhandle/agent-plugin path/to/your-app
+```
+
+or download the single script and run it:
 
 ```
 curl -fsSLO https://raw.githubusercontent.com/mavenhandle/agent-plugin/main/plugins/mavenhandle/skills/app-store-precheck/scripts/precheck.mjs
-node precheck.mjs path/to/your-app        # add --json for machine-readable output
+node precheck.mjs path/to/your-app            # --json or --markdown for other formats
 ```
 
-It reads Xcode, Capacitor, Cordova, Expo/React Native, Flutter and Android projects and
-checks for: a remote website loader (Capacitor `server.url`, Cordova `<content src>`),
-`NSAllowsArbitraryLoads`, permission strings with no matching capability, a missing or
-incomplete `PrivacyInfo.xcprivacy`, a Play target API level below 36, and the export
-compliance key. Exit code 1 means blockers. Sample output on a webview wrapper:
+Point it at the folder that holds the app (the one with `app.json`, `capacitor.config.*`,
+`pubspec.yaml`, `ios/`, `android/` or the `.xcodeproj`). Exit code 1 means blockers
+(`--fail-on warning` or `--fail-on never` changes that); 2 means a bad path or option.
+
+## What it checks
+
+| Check | Severity | Based on |
+|---|---|---|
+| `missing-usage-description`: a dependency (expo-camera, expo-image-picker, expo-location, expo-av, expo-audio, expo-contacts, react-native-vision-camera, @capacitor/camera, @capacitor/geolocation, Flutter image_picker, camera, geolocator) or your own Swift/Objective-C needs an Info.plist purpose string that is not declared | blocker | Apple Info.plist key reference, ITMS-90683 |
+| `default-usage-description`: an Expo config plugin will write its generic "Allow $(PRODUCT_NAME) to access your camera" text | warning | Apple 5.1.1(ii), Expo permissions guide |
+| `unused-usage-description`: a purpose string with no matching library or API (heuristic) | warning | Apple 5.1.1(iii), 2.5.19 |
+| `remote-content-loader`: Capacitor `server.url` or Cordova `<content src>` loads a website | blocker | Apple 2.5.19, 4.2 |
+| `ats-arbitrary-loads`: `NSAllowsArbitraryLoads` is on | blocker next to a remote loader, else warning | Apple ATS docs |
+| `privacy-manifest-missing` / `-undeclared-api`: your native code uses a required-reason API without a `PrivacyInfo.xcprivacy` entry | blocker | Apple required reason API |
+| `privacy-manifest-expo`: managed Expo app, a dependency uses a required-reason API, no `ios.privacyManifests` | warning before SDK 51, else info | Apple, Expo privacy guide |
+| `android-target-api`: `targetSdk` below what Google Play requires (36) | blocker | Google Play target API level |
+| `export-compliance-key-missing`, `asc-age-rating-questions` | info | Apple docs and developer news |
+
+Expo apps are read the way prebuild writes them: a key set in `ios.infoPlist` or in a
+config plugin option (for example `["expo-camera", { "cameraPermission": "..." }]`)
+counts, and a module whose plugin adds a default string gets a warning, not a blocker.
+Each finding cites the Apple guideline or Google Play policy it comes from. The checks
+are file-based and conservative, and `app.config.js` is never run.
+
+## Sample output
+
+On a Capacitor webview wrapper (`test/fixtures/capacitor-bad`):
 
 ```
 App Store / Google Play pre-check  ./wrapper-demo
@@ -24,6 +60,7 @@ BLOCKER  remote-content-loader  capacitor.config.json
   What: server.url is set to https://wrapper-demo.example.com, so the app opens that website instead of the web files bundled inside it.
   Why:  Apple rejects apps that load a hosted website as their content: it is a repackaged website (guideline 4.2) and, found by binary analysis, a feature App Review cannot see in the bundle (2.5.19, Oct 2026 rejections also cited 5.6). [Apple 2.5.19, 4.2]
   Fix:  Remove server.url (keep it only in a local live-reload config that is never committed), build the web app into webDir, then run `npx cap sync`.
+  More: https://mavenhandle.com/blog/apple-2-5-19-ai-builder-wrapper-rejections?utm_source=precheck&utm_medium=cli&utm_content=remote-content-loader
 
 BLOCKER  ats-arbitrary-loads  ios/App/App/Info.plist
 BLOCKER  android-target-api  android/variables.gradle
@@ -31,13 +68,22 @@ WARNING  unused-usage-description  ios/App/App/Info.plist   (NSCameraUsageDescri
 WARNING  privacy-manifest-missing  ios/App/App.xcodeproj
 ...
 3 blockers, 4 warnings, 2 info. Ran locally on 8 files; nothing was uploaded.
-Full scan, fixes and builds: https://mavenhandle.com
+Not checked here: App Store privacy labels and the Play Data safety form; store listing and metadata; deeper code paths and third-party SDK behaviour. MavenHandle's full scan goes further: https://mavenhandle.com/?utm_source=precheck&utm_medium=cli
 ```
 
-In a coding agent, install it as a skill so the agent runs it and fixes what it finds:
+With `--json` every finding has `id`, `severity`, `file`, `what`, `why`, `fix`,
+`guideline`, and where one exists a `ref` (the Apple or Google source) and a
+`learn_more` page.
+
+## Use it from a coding agent
+
+As a skill, so the agent runs it and fixes what it finds:
 `npx skills add mavenhandle/agent-plugin --skill app-store-precheck` (or install the
-plugin below, which includes it). It also runs as a local stdio MCP server with one
-read-only tool, `precheck_app`:
+plugin below, which includes it).
+
+As a local stdio MCP server with one read-only tool, `precheck_app` (`{ "path": "<absolute folder>" }`):
+
+Claude Code:
 
 ```
 claude mcp add precheck -- node /absolute/path/to/precheck.mjs --mcp
@@ -51,11 +97,43 @@ command = "node"
 args = ["/absolute/path/to/precheck.mjs", "--mcp"]
 ```
 
-Cursor, in `.cursor/mcp.json`: `{ "mcpServers": { "precheck": { "command": "node", "args": ["/absolute/path/to/precheck.mjs", "--mcp"] } } }`.
+Cursor, in `.cursor/mcp.json`:
 
-Each finding cites the Apple guideline or Google Play policy it comes from. The checks are
-file-based and conservative; the permission-string check is a heuristic and says so. Tests:
-`node --test plugins/mavenhandle/skills/app-store-precheck/test/`.
+```json
+{ "mcpServers": { "precheck": { "command": "node", "args": ["/absolute/path/to/precheck.mjs", "--mcp"] } } }
+```
+
+## Run in CI
+
+As a GitHub Action. It writes the findings to the job summary and fails the step
+on blockers by default:
+
+```yaml
+name: app-store-precheck
+on: [push, pull_request]
+jobs:
+  precheck:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: mavenhandle/agent-plugin@main
+        with:
+          path: .            # the app folder
+          fail-on: blocker   # blocker, warning or never
+```
+
+Outputs: `blockers` and `warnings` (counts). In any other CI, run
+`node precheck.mjs <app> --markdown --fail-on blocker` and keep the output as a report.
+
+Tests: `node --test plugins/mavenhandle/skills/app-store-precheck/test/`.
+
+## Need more than the pre-check?
+
+The pre-check reads files locally. It does not review App Store privacy labels or the
+Google Play Data safety form, the store listing and metadata, or what your code and
+SDKs do at run time. [MavenHandle](https://mavenhandle.com/?utm_source=github&utm_medium=readme)
+scans the whole project for those as well and helps with fixes, builds and store
+delivery; the plugin below connects it to Claude Code and Codex.
 
 ## The MavenHandle plugin
 
@@ -113,4 +191,5 @@ remote (streamable HTTP) MCP server in your agent, and sign in when it asks.
 Two skills and the address of the MavenHandle MCP server (`.mcp.json`):
 `skills/mavenhandle-launch/SKILL.md` (text only; its scans run on MavenHandle's servers)
 and `skills/app-store-precheck/` (the local pre-check above: one Node script that reads
-files and makes no network calls).
+files and makes no network calls). `action.yml` (GitHub Action), `package.json` and
+`server.json` (MCP registry entry) at the root package the same script.
