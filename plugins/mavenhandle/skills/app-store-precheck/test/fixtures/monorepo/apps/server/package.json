@@ -1,0 +1,5 @@
+{
+  "name": "@example/server",
+  "private": true,
+  "dependencies": { "express": "^5.0.0", "stripe": "^17.0.0", "passport-google-oauth20": "^2.0.0" }
+}

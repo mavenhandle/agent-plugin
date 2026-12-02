@@ -3,7 +3,7 @@
   "name": "com.mavenhandle/app-store-precheck",
   "title": "App Store pre-check",
   "description": "Local, read-only check of a mobile app project for common App Store and Google Play rejection risks",
-  "version": "1.6.0",
+  "version": "1.7.0",
   "websiteUrl": "https://github.com/mavenhandle/agent-plugin",
   "repository": {
     "url": "https://github.com/mavenhandle/agent-plugin",
@@ -14,7 +14,7 @@
       "registryType": "npm",
       "registryBaseUrl": "https://registry.npmjs.org",
       "identifier": "@mavenhandle/app-store-precheck",
-      "version": "1.6.0",
+      "version": "1.7.0",
       "transport": {
         "type": "stdio"
       },

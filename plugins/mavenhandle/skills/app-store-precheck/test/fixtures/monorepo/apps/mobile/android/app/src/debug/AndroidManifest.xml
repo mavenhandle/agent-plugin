@@ -1,0 +1,8 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <application android:usesCleartextTraffic="true">
+      <activity android:name=".DebugOnlyActivity">
+        <intent-filter><action android:name="com.example.mobile.DEBUG" /></intent-filter>
+      </activity>
+    </application>
+</manifest>

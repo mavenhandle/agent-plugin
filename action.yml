@@ -6,7 +6,7 @@ branding:
   color: blue
 inputs:
   path:
-    description: Folder of the app project to check (the one with app.json, capacitor.config.*, pubspec.yaml, ios/ or android/).
+    description: Folder of the app project to check (the one with app.json, capacitor.config.*, pubspec.yaml, ios/ or android/), or a monorepo root holding several apps.
     required: false
     default: .
   fail-on:

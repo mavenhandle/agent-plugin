@@ -1,14 +1,14 @@
-// Run: node --test plugins/mavenhandle/skills/app-store-precheck/test/
+// Run: node --test plugins/mavenhandle/skills/app-store-precheck/test/precheck.test.mjs (or npm test). Name the file: a folder argument fails on Node 22 and runs fixture files on Node 20.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync, spawn } from 'node:child_process';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, symlinkSync, readFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, symlinkSync, readFileSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   runPrecheck, parsePlist, capacitorServerUrl, stripJsComments, handleMcpMessage, formatReport, formatMarkdown, PLAY_TARGET_API,
-  utmMedium, moreInfo, closingLine, parseArgs, exitCodeFor, expoSdkMajor, VERSION,
+  utmMedium, moreInfo, closingLine, parseArgs, exitCodeFor, expoSdkMajor, VERSION, discoverApps, parseGitIndex,
 } from '../scripts/precheck.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -411,4 +411,314 @@ test('versions agree: script, package.json, server.json, both plugin.json', () =
   assert.equal(read('plugins/mavenhandle/.claude-plugin/plugin.json').version, VERSION);
   assert.equal(read('plugins/mavenhandle/.codex-plugin/plugin.json').version, VERSION);
   assert.equal(join(root, pkg.bin['app-store-precheck']), script);
+});
+
+// --- monorepos -------------------------------------------------------------------
+
+test('monorepo root: finds the mobile app, skips the server, packages, fixtures and tests', () => {
+  const r = runPrecheck(join(fixtures, 'monorepo'), { now: AFTER_DUE });
+  assert.deepEqual(r.apps.map((a) => [a.path, a.projectTypes]), [['apps/mobile', ['React Native']]]);
+  assert.deepEqual(r.findings.map((f) => [f.severity, f.id, f.file, f.line]).sort(), [
+    ['blocker', 'android-exported-missing', 'apps/mobile/android/app/src/main/AndroidManifest.xml', 19],
+    ['warning', 'external-payments-without-iap', 'apps/mobile/package.json', undefined],
+    ['warning', 'ipad-orientations', 'apps/mobile/ios/Mobile/Info.plist', undefined],
+    ['warning', 'play-restricted-permission', 'apps/mobile/android/app/src/main/AndroidManifest.xml', 5],
+    ['warning', 'third-party-login-without-alternative', 'apps/mobile/package.json', undefined],
+  ]);
+  assert.ok(r.findings.every((f) => f.app === 'apps/mobile'));
+  // Noise that must not fire: the test file's ATT call, the e2e manifest, the
+  // debug manifest, debug.keystore, singleTask, the commented and removed
+  // permissions, the server's stripe/passport, Face ID used via react-native-keychain.
+  const text = JSON.stringify(r.findings);
+  assert.doesNotMatch(text, /DebugOnlyActivity|READ_CALL_LOG|MANAGE_EXTERNAL_STORAGE|QUERY_ALL_PACKAGES|debug\.keystore|singleTask|NSUserTracking|NSFaceID|old\.example|passport/);
+  const out = formatReport(r);
+  assert.match(out, /^Found 1 app:\n {2}apps\/mobile {2}React Native \(ios, android\): 1 blocker, 4 warnings, 0 info$/m);
+  assert.match(out, /AndroidManifest\.xml:19\n/);
+  const md = formatMarkdown(r);
+  assert.match(md, /^- `apps\/mobile` React Native \(ios, android\): 1 blocker, 4 warnings, 0 info$/m);
+  assert.match(md, /^### apps\/mobile$/m);
+});
+
+test('monorepo: each app is checked on its own and labelled by path', () => {
+  const dir = project({
+    'package.json': JSON.stringify({ private: true, workspaces: ['apps/*'] }),
+    'apps/shop/app.json': JSON.stringify({ expo: { name: 'shop', ios: { bundleIdentifier: 'com.example.shop', config: { usesNonExemptEncryption: false } }, android: { permissions: ['android.permission.READ_SMS'] } } }),
+    'apps/shop/package.json': JSON.stringify({ dependencies: { expo: '~54.0.0', 'react-native': '0.81.0' } }),
+    'apps/notes/pubspec.yaml': 'name: notes\ndependencies:\n  flutter:\n    sdk: flutter\n  google_sign_in: ^7.0.0\ndev_dependencies:\n  flutter_stripe: ^11.0.0\nflutter:\n  uses-material-design: true\n',
+    'apps/notes/lib/main.dart': 'void main() {}',
+    'apps/notes/ios/Runner.xcodeproj/project.pbxproj': '//',
+    'apps/notes/ios/Runner/Info.plist': plist('<key>ITSAppUsesNonExemptEncryption</key><false/>'),
+    'apps/notes/ios/Runner/PrivacyInfo.xcprivacy': plist('<key>NSPrivacyAccessedAPITypes</key><array/>'),
+    'apps/api/package.json': JSON.stringify({ dependencies: { express: '5.0.0' } }),
+  });
+  try {
+    assert.deepEqual(discoverApps(dir, ['apps/shop/app.json', 'apps/notes/pubspec.yaml', 'apps/notes/lib/main.dart'], []), ['apps/notes', 'apps/shop']);
+    const r = runPrecheck(dir, { now: AFTER_DUE });
+    assert.deepEqual(r.apps.map((a) => a.path), ['apps/notes', 'apps/shop']);
+    const got = r.findings.filter((f) => f.id !== 'privacy-manifest-expo').map((f) => [f.app, f.id, f.file]).sort();
+    assert.deepEqual(got, [
+      ['apps/notes', 'third-party-login-without-alternative', 'apps/notes/pubspec.yaml'],
+      ['apps/shop', 'play-restricted-permission', 'apps/shop/app.json'],
+    ]);
+    assert.match(r.findings.find((f) => f.id === 'play-restricted-permission').what, /^app\.json android\.permissions requests READ_SMS/);
+    assert.match(formatReport(r), /^Found 2 apps:$/m);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('a single app folder keeps the flat report; a macOS-only project is not an app', () => {
+  const r = runPrecheck(join(fixtures, 'native-clean'), { now: AFTER_DUE });
+  assert.deepEqual(r.apps.map((a) => a.path), ['.']);
+  assert.match(formatReport(r), /^Detected: Native iOS \(Xcode\) \(ios\)$/m);
+  const mac = project({ 'Mac/Mac.xcodeproj/project.pbxproj': 'buildSettings = {\n SDKROOT = macosx;\n};', 'mobile/app.json': JSON.stringify({ expo: { name: 'm' } }) });
+  try { assert.deepEqual(runPrecheck(mac, { now: AFTER_DUE }).apps.map((a) => a.path), ['mobile']); } finally { rmSync(mac, { recursive: true, force: true }); }
+});
+
+test('evidence never comes from tests, fixtures, seeds or a nested server workspace', () => {
+  const tree = (extra) => project({
+    'package.json': JSON.stringify({ dependencies: { 'react-native': '0.81.0' } }),
+    'ios/App.xcodeproj/project.pbxproj': '//',
+    'ios/App/Info.plist': plist('<key>ITSAppUsesNonExemptEncryption</key><false/><key>NSContactsUsageDescription</key><string>Find friends.</string>'),
+    'ios/App/PrivacyInfo.xcprivacy': plist('<key>NSPrivacyAccessedAPITypes</key><array/>'),
+    ...extra,
+  });
+  const noise = tree({
+    'src/__tests__/contacts.test.ts': 'CNContactStore',
+    'seed/contacts.ts': 'CNContactStore',
+    'src/contacts.spec.ts': 'CNContactStore',
+    'server/package.json': JSON.stringify({ dependencies: { 'react-native-contacts': '1.0.0' } }),
+    'server/lib/x.ts': 'CNContactStore',
+  });
+  const real = tree({ 'ios/App/Friends.swift': 'import Contacts\nlet s = CNContactStore()' });
+  try {
+    assert.deepEqual(ids(runPrecheck(noise, { now: AFTER_DUE })), ['unused-usage-description']);
+    assert.deepEqual(ids(runPrecheck(real, { now: AFTER_DUE })), []);
+  } finally { for (const d of [noise, real]) rmSync(d, { recursive: true, force: true }); }
+});
+
+// --- Android ------------------------------------------------------------------------
+
+const androidApp = (manifest, gradle = 'android { defaultConfig { targetSdkVersion 36 } }', extra = {}) => project({
+  'android/settings.gradle': "include ':app'",
+  'android/app/build.gradle': gradle,
+  'android/app/src/main/AndroidManifest.xml': manifest,
+  ...extra,
+});
+const manifestWith = (body, perms = '') => `<manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools">\n${perms}\n<application>\n${body}\n</application>\n</manifest>\n`;
+
+test('android:exported: intent-filter without it blocks; explicit, no filter, removed or debug-only do not', () => {
+  const bad = androidApp(manifestWith('<activity android:name=".Main">\n  <intent-filter><action android:name="android.intent.action.MAIN" /></intent-filter>\n</activity>\n<service android:name=".Push"><intent-filter><action android:name="x.PUSH" /></intent-filter></service>'));
+  const ok = androidApp(manifestWith('<activity android:name=".Main" android:exported="true"><intent-filter><action android:name="android.intent.action.MAIN" /></intent-filter></activity>\n<activity android:name=".Plain" />\n<receiver android:name=".Gone" tools:node="remove"><intent-filter><action android:name="x" /></intent-filter></receiver>\n<!-- <service android:name=".Old"><intent-filter><action android:name="y" /></intent-filter></service> -->'),
+    undefined, { 'android/app/src/debug/AndroidManifest.xml': manifestWith('<activity android:name=".Dbg"><intent-filter><action android:name="d" /></intent-filter></activity>') });
+  const old = androidApp(manifestWith('<activity android:name=".Main"><intent-filter><action android:name="android.intent.action.MAIN" /></intent-filter></activity>'), 'android { defaultConfig { targetSdkVersion 29 } }');
+  try {
+    const f = runPrecheck(bad, { now: AFTER_DUE }).findings.filter((x) => x.id === 'android-exported-missing');
+    assert.deepEqual(f.map((x) => [x.severity, x.line]), [['blocker', 4], ['blocker', 7]]);
+    assert.match(f[0].what, /<activity android:name="\.Main">/);
+    assert.match(f[1].what, /<service android:name="\.Push">/);
+    assert.deepEqual(runPrecheck(ok, { now: AFTER_DUE }).findings.filter((x) => x.id === 'android-exported-missing'), []);
+    assert.equal(runPrecheck(old, { now: AFTER_DUE }).findings.find((x) => x.id === 'android-exported-missing').severity, 'warning');
+  } finally { for (const d of [bad, ok, old]) rmSync(d, { recursive: true, force: true }); }
+});
+
+test('Play restricted permissions: grouped per declaration form, tools:node="remove" and comments respected', () => {
+  const perms = [
+    'READ_SMS', 'RECEIVE_SMS', 'READ_CALL_LOG', 'MANAGE_EXTERNAL_STORAGE', 'QUERY_ALL_PACKAGES', 'REQUEST_INSTALL_PACKAGES',
+    'ACCESS_BACKGROUND_LOCATION', 'USE_EXACT_ALARM', 'USE_FULL_SCREEN_INTENT', 'FOREGROUND_SERVICE_LOCATION', 'READ_MEDIA_IMAGES',
+  ].map((p) => `<uses-permission android:name="android.permission.${p}" />`).join('\n');
+  const all = androidApp(manifestWith('', perms));
+  const benign = androidApp(manifestWith('', [
+    '<uses-permission android:name="android.permission.INTERNET" />',
+    '<uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />',
+    '<uses-permission android:name="android.permission.FOREGROUND_SERVICE" />',
+    '<uses-permission android:name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED" />',
+    '<uses-permission android:name="android.permission.READ_SMS" tools:node="remove" />',
+    '<!-- <uses-permission android:name="android.permission.READ_CALL_LOG" /> -->',
+  ].join('\n')));
+  const removedElsewhere = androidApp(manifestWith('', '<uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />'), undefined, {
+    'android/lib/src/main/AndroidManifest.xml': manifestWith('', '<uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" tools:node="remove" />'),
+  });
+  try {
+    const f = runPrecheck(all, { now: AFTER_DUE }).findings.filter((x) => x.id === 'play-restricted-permission');
+    assert.equal(f.length, 9);
+    assert.ok(f.every((x) => x.severity === 'warning' && /support\.google\.com\/googleplay/.test(x.ref)));
+    assert.match(f.find((x) => /READ_SMS/.test(x.what)).what, /READ_SMS, RECEIVE_SMS, READ_CALL_LOG/);
+    assert.ok(f.some((x) => /FOREGROUND_SERVICE_LOCATION/.test(x.what) && /foreground service declaration/.test(x.fix)));
+    assert.ok(f.some((x) => /READ_MEDIA_IMAGES/.test(x.what) && /Photo and video/.test(x.fix)));
+    assert.deepEqual(runPrecheck(benign, { now: AFTER_DUE }).findings.filter((x) => x.id === 'play-restricted-permission'), []);
+    assert.deepEqual(runPrecheck(removedElsewhere, { now: AFTER_DUE }).findings.filter((x) => x.id === 'play-restricted-permission'), []);
+  } finally { for (const d of [all, benign, removedElsewhere]) rmSync(d, { recursive: true, force: true }); }
+});
+
+// --- iOS ------------------------------------------------------------------------------
+
+const iosApp = (infoBody, settings, extra = {}) => project({
+  'ios/App.xcodeproj/project.pbxproj': `{\n\tbuildSettings = {\n${settings}\n\t};\n}`,
+  'ios/App/Info.plist': plist(`<key>ITSAppUsesNonExemptEncryption</key><false/>${infoBody}`),
+  'ios/App/PrivacyInfo.xcprivacy': plist('<key>NSPrivacyAccessedAPITypes</key><array/>'),
+  ...extra,
+});
+const ALL4 = '<array><string>UIInterfaceOrientationPortrait</string><string>UIInterfaceOrientationPortraitUpsideDown</string><string>UIInterfaceOrientationLandscapeLeft</string><string>UIInterfaceOrientationLandscapeRight</string></array>';
+const PORTRAIT = '<array><string>UIInterfaceOrientationPortrait</string></array>';
+
+test('iPad orientations: iPad target missing some is a warning; full screen is info; iPhone-only or all four is fine', () => {
+  const ipad = '\t\tINFOPLIST_FILE = App/Info.plist;\n\t\tTARGETED_DEVICE_FAMILY = "1,2";';
+  const iphone = '\t\tINFOPLIST_FILE = App/Info.plist;\n\t\tTARGETED_DEVICE_FAMILY = 1;';
+  const cases = {
+    missing: iosApp(`<key>UISupportedInterfaceOrientations</key>${PORTRAIT}`, ipad),
+    fullScreen: iosApp(`<key>UISupportedInterfaceOrientations~ipad</key>${PORTRAIT}<key>UIRequiresFullScreen</key><true/>`, ipad),
+    allFour: iosApp(`<key>UISupportedInterfaceOrientations</key>${PORTRAIT}<key>UISupportedInterfaceOrientations~ipad</key>${ALL4}`, ipad),
+    iphoneOnly: iosApp(`<key>UISupportedInterfaceOrientations</key>${PORTRAIT}`, iphone),
+    generated: iosApp('', '\t\tGENERATE_INFOPLIST_FILE = YES;\n\t\tINFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft";\n\t\tTARGETED_DEVICE_FAMILY = "1,2";'),
+    testTarget: iosApp(`<key>UISupportedInterfaceOrientations</key>${PORTRAIT}`, `${ipad}\n\t\tTEST_HOST = "$(BUILT_PRODUCTS_DIR)/App.app/App";`),
+  };
+  try {
+    const sev = (d) => runPrecheck(d, { now: AFTER_DUE }).findings.filter((f) => f.id === 'ipad-orientations').map((f) => f.severity);
+    assert.deepEqual(sev(cases.missing), ['warning']);
+    assert.deepEqual(sev(cases.fullScreen), ['info']);
+    assert.deepEqual(sev(cases.allFour), []);
+    assert.deepEqual(sev(cases.iphoneOnly), []);
+    assert.deepEqual(sev(cases.generated), ['warning']);
+    assert.deepEqual(sev(cases.testTarget), []);
+    assert.match(runPrecheck(cases.missing, { now: AFTER_DUE }).findings[0].ref, /tn3192/);
+  } finally { for (const d of Object.values(cases)) rmSync(d, { recursive: true, force: true }); }
+});
+
+const rnApp = (deps, extra = {}, info = '') => project({
+  'package.json': JSON.stringify({ dependencies: { 'react-native': '0.81.0', ...deps }, devDependencies: extra.dev || {} }),
+  'ios/App.xcodeproj/project.pbxproj': '//',
+  'ios/App/Info.plist': plist(`<key>ITSAppUsesNonExemptEncryption</key><false/>${info}`),
+  'ios/App/PrivacyInfo.xcprivacy': plist('<key>NSPrivacyAccessedAPITypes</key><array/>'),
+  ...(extra.files || {}),
+});
+
+test('4.8: social login without an equivalent option warns; Sign in with Apple in any form silences it', () => {
+  const g = { '@react-native-google-signin/google-signin': '^16.0.0' };
+  const cases = {
+    google: rnApp(g),
+    withLib: rnApp({ ...g, '@invertase/react-native-apple-authentication': '^2.5.0' }),
+    withEntitlement: rnApp(g, { files: { 'ios/App/App.entitlements': plist('<key>com.apple.developer.applesignin</key><array><string>Default</string></array>') } }),
+    withFirebaseApple: rnApp(g, { files: { 'src/auth.ts': 'const p = new OAuthProvider("apple.com");' } }),
+    devOnly: rnApp({}, { dev: g }),
+    fbEventsOnly: rnApp({ 'react-native-fbsdk-next': '^13.0.0' }, { files: { 'src/a.ts': "import { AppEventsLogger } from 'react-native-fbsdk-next';" } }),
+    fbLogin: rnApp({ 'react-native-fbsdk-next': '^13.0.0' }, { files: { 'src/a.ts': "import { LoginManager } from 'react-native-fbsdk-next';" } }),
+    authSessionGoogle: rnApp({ 'expo-auth-session': '^6.0.0' }, { files: { 'src/a.ts': "import * as Google from 'expo-auth-session/providers/google';" } }),
+    authSessionGeneric: rnApp({ 'expo-auth-session': '^6.0.0' }, { files: { 'src/a.ts': "import { useAuthRequest } from 'expo-auth-session';" } }),
+  };
+  try {
+    const fired = Object.fromEntries(Object.entries(cases).map(([k, d]) => [k, runPrecheck(d, { now: AFTER_DUE }).findings.filter((f) => f.id === 'third-party-login-without-alternative').map((f) => f.severity)]));
+    assert.deepEqual(fired, { google: ['warning'], withLib: [], withEntitlement: [], withFirebaseApple: [], devOnly: [], fbEventsOnly: [], fbLogin: ['warning'], authSessionGoogle: ['warning'], authSessionGeneric: [] });
+    const f = runPrecheck(cases.google, { now: AFTER_DUE }).findings.find((x) => x.id === 'third-party-login-without-alternative');
+    assert.match(f.why, /Not required when/);
+    assert.match(f.guideline, /4\.8/);
+  } finally { for (const d of Object.values(cases)) rmSync(d, { recursive: true, force: true }); }
+});
+
+test('ATT: an ads SDK without the string is info; an ATT library without it blocks; the string silences both', () => {
+  const ads = rnApp({ 'react-native-google-mobile-ads': '^15.0.0' });
+  const adsOk = rnApp({ 'react-native-google-mobile-ads': '^15.0.0' }, {}, '<key>NSUserTrackingUsageDescription</key><string>Show ads that match your interests.</string>');
+  const att = rnApp({ 'react-native-tracking-transparency': '^0.1.2' });
+  try {
+    assert.deepEqual(runPrecheck(ads, { now: AFTER_DUE }).findings.filter((f) => /tracking|usage/.test(f.id)).map((f) => [f.id, f.severity]), [['tracking-sdk-without-att', 'info']]);
+    assert.deepEqual(runPrecheck(adsOk, { now: AFTER_DUE }).findings.filter((f) => /tracking|usage/.test(f.id)), []);
+    const f = runPrecheck(att, { now: AFTER_DUE }).findings.filter((x) => /tracking|usage/.test(x.id));
+    assert.deepEqual(f.map((x) => [x.id, x.severity]), [['missing-usage-description', 'blocker']]);
+    assert.match(f[0].why, /Your app crashes/);
+  } finally { for (const d of [ads, adsOk, att]) rmSync(d, { recursive: true, force: true }); }
+});
+
+test('3.1.1: a payment SDK without IAP warns; any IAP library or StoreKit code silences it', () => {
+  const stripe = { '@stripe/stripe-react-native': '^0.50.0' };
+  const cases = {
+    stripe: rnApp(stripe),
+    withIap: rnApp({ ...stripe, 'react-native-iap': '^14.0.0' }),
+    withRevenueCat: rnApp({ ...stripe, 'react-native-purchases': '^9.0.0' }),
+    withStoreKit: rnApp(stripe, { files: { 'ios/App/Store.swift': 'import StoreKit\n' } }),
+    serverStripe: rnApp({ stripe: '^17.0.0' }),
+  };
+  try {
+    const fired = Object.fromEntries(Object.entries(cases).map(([k, d]) => [k, runPrecheck(d, { now: AFTER_DUE }).findings.filter((f) => f.id === 'external-payments-without-iap').length]));
+    assert.deepEqual(fired, { stripe: 1, withIap: 0, withRevenueCat: 0, withStoreKit: 0, serverStripe: 0 });
+    assert.match(runPrecheck(cases.stripe, { now: AFTER_DUE }).findings.find((f) => f.id === 'external-payments-without-iap').why, /3\.1\.3\(e\).*physical goods/);
+  } finally { for (const d of Object.values(cases)) rmSync(d, { recursive: true, force: true }); }
+});
+
+test('Face ID: biometric libraries need the key (blocker); keychain counts as evidence, never as need', () => {
+  const bio = rnApp({ 'react-native-biometrics': '^3.0.0' });
+  const bioOk = rnApp({ 'react-native-biometrics': '^3.0.0' }, {}, '<key>NSFaceIDUsageDescription</key><string>Unlock with Face ID.</string>');
+  const keychain = rnApp({ 'react-native-keychain': '^10.0.0' });
+  const keychainKey = rnApp({ 'react-native-keychain': '^10.0.0' }, {}, '<key>NSFaceIDUsageDescription</key><string>Unlock with Face ID.</string>');
+  const flutter = project({
+    'pubspec.yaml': 'name: demo\ndependencies:\n  flutter:\n    sdk: flutter\n  local_auth: ^3.0.0\nflutter:\n  uses-material-design: true\n',
+    'ios/Runner.xcodeproj/project.pbxproj': '//',
+    'ios/Runner/Info.plist': plist('<key>ITSAppUsesNonExemptEncryption</key><false/>'),
+    'ios/Runner/PrivacyInfo.xcprivacy': plist('<key>NSPrivacyAccessedAPITypes</key><array/>'),
+  });
+  const expoDefault = expoApp({}, { 'expo-local-authentication': '~17.0.0' });
+  try {
+    const f = purpose(runPrecheck(bio, { now: AFTER_DUE }));
+    assert.deepEqual(f.map((x) => [x.severity, x.what.split(',')[0]]), [['blocker', 'react-native-biometrics needs NSFaceIDUsageDescription']]);
+    assert.match(f[0].why, /authorization requests may fail/);
+    assert.deepEqual(purpose(runPrecheck(bioOk, { now: AFTER_DUE })), []);
+    assert.deepEqual(purpose(runPrecheck(keychain, { now: AFTER_DUE })), []);
+    assert.deepEqual(runPrecheck(keychainKey, { now: AFTER_DUE }).findings.filter((x) => x.id === 'unused-usage-description'), []);
+    assert.deepEqual(purpose(runPrecheck(flutter, { now: AFTER_DUE })).map((x) => x.severity), ['blocker']);
+    const d = purpose(runPrecheck(expoDefault, { now: AFTER_DUE }));
+    assert.deepEqual(d.map((x) => [x.id, x.severity]), [['default-usage-description', 'warning']]);
+    assert.match(d[0].fix, /"faceIDPermission"/);
+  } finally { for (const x of [bio, bioOk, keychain, keychainKey, flutter, expoDefault]) rmSync(x, { recursive: true, force: true }); }
+});
+
+// --- signing material --------------------------------------------------------------------
+
+const hasGit = spawnSync('git', ['--version']).status === 0;
+
+test('signing material: committed files warn, untracked are ignored, debug.keystore and client configs never count', { skip: !hasGit }, () => {
+  const SECRET_MARK = 'not-a-real-secret-value';
+  const dir = project({
+    'package.json': JSON.stringify({ dependencies: { 'react-native': '0.81.0' } }),
+    'android/settings.gradle': "include ':app'",
+    'android/app/build.gradle': `android { defaultConfig { targetSdkVersion 36 }\n signingConfigs { debug { storePassword 'android'\n keyPassword 'android' }\n release { storePassword keystoreProperties['storePassword']\n keyPassword System.getenv("KEY_PW") } } }`,
+    'android/app/debug.keystore': 'placeholder',
+    'android/app/release.jks': 'placeholder',
+    'android/gradle.properties': `org.gradle.jvmargs=-Xmx2048m\nMYAPP_UPLOAD_STORE_PASSWORD=${SECRET_MARK}\n`,
+    'android/app/google-services.json': JSON.stringify({ project_info: { project_id: 'example' }, client: [] }),
+    'ios/App/GoogleService-Info.plist': plist('<key>API_KEY</key><string>client-config</string>'),
+    'deploy/play-service-account.json': JSON.stringify({ type: 'service_account', private_key: `-----BEGIN PRIV` + `ATE KEY-----\n${SECRET_MARK}\n-----END PRIVATE KEY-----\n` }),
+    'ios/AuthKey_ABC123.p8': 'placeholder',
+  });
+  try {
+    const git = (...a) => spawnSync('git', a, { cwd: dir, encoding: 'utf8' });
+    git('init', '-q');
+    git('add', 'package.json', 'android', 'deploy', 'ios/App');
+    const r = runPrecheck(dir, { now: AFTER_DUE });
+    const f = r.findings.filter((x) => x.id === 'signing-material-committed');
+    assert.equal(f.length, 1);
+    assert.equal(f[0].severity, 'warning');
+    assert.match(f[0].what, /^Committed to git: /);
+    for (const want of ['android/app/release.jks', 'android/gradle.properties (signing passwords in gradle.properties (MYAPP_UPLOAD_STORE_PASSWORD))', 'deploy/play-service-account.json']) assert.ok(f[0].what.includes(want), want);
+    // Not tracked, so not reported; debug.keystore, 'android' and client configs never.
+    assert.doesNotMatch(f[0].what, /\.p8|debug\.keystore|build\.gradle|google-services|GoogleService-Info/);
+    assert.doesNotMatch(JSON.stringify(r) + formatReport(r) + formatMarkdown(r), new RegExp(SECRET_MARK));
+    assert.match(f[0].fix, /rotate/);
+    // Without git the same files are only mentioned as present.
+    rmSync(join(dir, '.git'), { recursive: true, force: true });
+    const nogit = runPrecheck(dir, { now: AFTER_DUE }).findings.find((x) => x.id === 'signing-material-committed');
+    assert.equal(nogit.severity, 'info');
+    assert.match(nogit.what, /^In the project folder: .*\.p8/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('git index parser: versions 2 and 4 agree with git ls-files', { skip: !hasGit }, () => {
+  // A long path followed by a short one makes v4's prefix-strip count need a multi-byte varint.
+  const dir = project({ 'a.txt': '1', 'dir/b.txt': '2', 'dir/sub/c.txt': '3', [`${'d'.repeat(90)}/${'e'.repeat(90)}/f.txt`]: '4', 'z.txt': '5' });
+  try {
+    const git = (...a) => spawnSync('git', a, { cwd: dir, encoding: 'utf8' });
+    git('init', '-q');
+    git('add', '.');
+    const want = git('ls-files').stdout.trim().split('\n');
+    assert.deepEqual(parseGitIndex(readFileSync(join(dir, '.git', 'index'))), want);
+    git('update-index', '--index-version', '4');
+    assert.deepEqual(parseGitIndex(readFileSync(join(dir, '.git', 'index'))), want);
+    assert.equal(parseGitIndex(Buffer.from('nope')), null);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });

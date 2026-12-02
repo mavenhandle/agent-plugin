@@ -1,0 +1,6 @@
+{
+  "name": "@example/ui",
+  "private": true,
+  "dependencies": { "react-native-svg": "^15.0.0" },
+  "peerDependencies": { "react-native": "*" }
+}

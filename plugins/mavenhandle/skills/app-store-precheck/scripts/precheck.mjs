@@ -13,7 +13,7 @@ import { readdirSync, readFileSync, statSync, lstatSync, realpathSync } from 'no
 import { join, relative, resolve, basename, extname, sep } from 'node:path';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 
-export const VERSION = '1.6.0';
+export const VERSION = '1.7.0';
 export const MORE_URL = 'https://mavenhandle.com';
 // What these local file checks do not look at; said once, in the closing line.
 export const NOT_COVERED = Object.freeze([
@@ -61,8 +61,17 @@ const LEARN_MORE = {
   'export-compliance-key-missing': 'https://mavenhandle.com/launch-readiness-audit/app-store-connect-export-compliance-audit',
   'android-target-api': 'https://mavenhandle.com/app-compliance/google-play-target-api-level',
   'asc-age-rating-questions': 'https://mavenhandle.com/app-publishing/app-store-age-rating-shared-location-dating',
+  'android-exported-missing': 'https://mavenhandle.com/app-compliance/exported-components-android',
+  'play-sms-call-log': 'https://mavenhandle.com/app-compliance/sms-and-call-log-permissions',
+  'play-all-files': 'https://mavenhandle.com/app-compliance/all-files-access-policy',
+  'play-background-location': 'https://mavenhandle.com/app-compliance/google-play-background-location-policy',
+  'play-photo-video': 'https://mavenhandle.com/app-compliance/photo-and-media-permissions',
+  'sign-in-with-apple': 'https://mavenhandle.com/app-compliance/sign-in-with-apple-requirement',
+  'app-tracking-transparency': 'https://mavenhandle.com/app-compliance/app-tracking-transparency-compliance',
+  'external-payments': 'https://mavenhandle.com/app-compliance/apple-iap-vs-external-payment',
+  'signing': 'https://mavenhandle.com/code-signing/android-keystore-best-practices',
 };
-const learnMoreUrl = (id, medium) => (LEARN_MORE[id] ? `${LEARN_MORE[id]}?utm_source=precheck&utm_medium=${medium}&utm_content=${id}` : undefined);
+const learnMoreUrl = (topic, id, medium) => (LEARN_MORE[topic] ? `${LEARN_MORE[topic]}?utm_source=precheck&utm_medium=${medium}&utm_content=${id}` : undefined);
 
 // ---------------------------------------------------------------------------
 // Dated facts. Re-read the source before changing a value.
@@ -99,7 +108,15 @@ const SKIP_DIRS = new Set([
   'Carthage', '.next', '.nuxt', '.svelte-kit', 'dist', 'www', 'vendor', '.build', '.symlinks',
   'ephemeral', 'coverage', '.idea', '.vscode', '.cxx', 'intermediates', 'outputs',
 ]);
-const MAX_ENTRIES = 40000;
+// Folders that hold tests, fixtures, demos or tooling, never the shipped app.
+// Nothing in them counts as a finding or as evidence that a capability is used.
+const NON_APP_DIRS = new Set([
+  'test', 'tests', '__tests__', '__test__', '__mocks__', 'mocks', '__fixtures__', 'fixtures',
+  'spec', 'specs', 'e2e', 'benchmark', 'benchmarks', 'bench', 'seed', 'seeds', 'stories', '__stories__',
+  'storybook', 'example', 'examples', 'androidTest', 'testFixtures', 'integration_test', 'test_driver',
+]);
+const NON_APP_FILE = /\.(test|spec|stories|story|e2e|bench)\.[cm]?[jt]sx?$|_test\.dart$/;
+const MAX_ENTRIES = 60000;
 const MAX_DEPTH = 16;
 const MAX_FILE_BYTES = 1024 * 1024;
 const MAX_SOURCE_BYTES = 64 * 1024 * 1024;
@@ -122,12 +139,13 @@ function walk(root) {
       const full = join(dir, d.name);
       const rel = relative(root, full).split(sep).join('/');
       if (d.isDirectory()) {
-        if (SKIP_DIRS.has(d.name)) continue;
+        if (SKIP_DIRS.has(d.name) || NON_APP_DIRS.has(d.name) || d.name.startsWith('.')) continue;
         // Capacitor copies the built web app into the native projects.
         if (d.name === 'public' && /(^|\/)(ios|android)\//.test(rel)) continue;
         if (d.name.endsWith('.xcodeproj') || d.name.endsWith('.xcworkspace')) dirs.push(rel);
         visit(full, depth + 1);
       } else if (d.isFile()) {
+        if (NON_APP_FILE.test(d.name)) continue;
         files.push(rel);
       }
     }
@@ -398,6 +416,20 @@ const PURPOSE_DEPS = [
   { dep: 'image_picker', keys: ['NSPhotoLibraryUsageDescription', 'NSCameraUsageDescription'], kind: 'flutter' },
   { dep: 'camera', keys: ['NSCameraUsageDescription', 'NSMicrophoneUsageDescription'], kind: 'flutter' },
   { dep: 'geolocator', keys: ['NSLocationWhenInUseUsageDescription'], kind: 'flutter' },
+  // Biometrics: each library's README (read 2026-12-02) says Face ID needs
+  // NSFaceIDUsageDescription ("or Face ID will not work properly", "otherwise
+  // your app may crash"). react-native-keychain and expo-secure-store only need
+  // it when biometrics are switched on, so they count as evidence, not need.
+  { dep: 'expo-local-authentication', keys: ['NSFaceIDUsageDescription'], kind: 'expo' },
+  { dep: 'react-native-biometrics', keys: ['NSFaceIDUsageDescription'], kind: 'expo' },
+  { dep: 'react-native-touch-id', keys: ['NSFaceIDUsageDescription'], kind: 'expo' },
+  { dep: 'capacitor-native-biometric', keys: ['NSFaceIDUsageDescription'], kind: 'capacitor' },
+  { dep: '@capgo/capacitor-native-biometric', keys: ['NSFaceIDUsageDescription'], kind: 'capacitor' },
+  { dep: '@aparajita/capacitor-biometric-auth', keys: ['NSFaceIDUsageDescription'], kind: 'capacitor' },
+  { dep: 'local_auth', keys: ['NSFaceIDUsageDescription'], kind: 'flutter' },
+  // App Tracking Transparency wrappers: the README of each says to add the key.
+  { dep: 'react-native-tracking-transparency', keys: ['NSUserTrackingUsageDescription'], kind: 'expo' },
+  { dep: 'app_tracking_transparency', keys: ['NSUserTrackingUsageDescription'], kind: 'flutter' },
 ];
 
 // Expo config plugins: the option that sets each key, the default text the
@@ -415,6 +447,8 @@ const EXPO_PLUGINS = {
   'expo-media-library': { auto: true, opts: { NSPhotoLibraryUsageDescription: 'photosPermission' }, defaults: { NSPhotoLibraryUsageDescription: 'Allow $(PRODUCT_NAME) to access your photos' } },
   'expo-calendar': { auto: true, opts: { NSCalendarsUsageDescription: 'calendarPermission' }, defaults: { NSCalendarsUsageDescription: 'Allow $(PRODUCT_NAME) to access your calendars' } },
   'expo-tracking-transparency': { auto: false, opts: { NSUserTrackingUsageDescription: 'userTrackingPermission' }, defaults: { NSUserTrackingUsageDescription: 'Allow this app to collect app-related data that can be used for tracking you or your device.' } },
+  // In @expo/prebuild-config's automatically applied plugin list.
+  'expo-local-authentication': { auto: true, opts: { NSFaceIDUsageDescription: 'faceIDPermission' }, defaults: { NSFaceIDUsageDescription: 'Allow $(PRODUCT_NAME) to use Face ID' } },
   'react-native-vision-camera': { auto: false, opts: { NSCameraUsageDescription: 'cameraPermissionText' }, defaults: { NSCameraUsageDescription: 'Allow $(PRODUCT_NAME) to access your camera' } },
 };
 const EXPO_PERMISSIONS_DOC = 'https://docs.expo.dev/guides/permissions/';
@@ -429,6 +463,7 @@ const NATIVE_PURPOSE_EVIDENCE = {
   NSPhotoLibraryUsageDescription: /PHPhotoLibrary\s*\.\s*requestAuthorization\b|\[PHPhotoLibrary\s+requestAuthorization/,
   NSUserTrackingUsageDescription: /ATTrackingManager\s*\.\s*requestTrackingAuthorization\b|\[ATTrackingManager\s+requestTrackingAuthorization/,
   NSBluetoothAlwaysUsageDescription: /\bCBCentralManager\s*\(|\[\[CBCentralManager\s+alloc\]|\bCBPeripheralManager\s*\(/,
+  NSFaceIDUsageDescription: /\.evaluatePolicy\s*\(\s*\.deviceOwnerAuthentication|evaluatePolicy:\s*LAPolicyDeviceOwnerAuthentication/,
 };
 
 // Libraries that use a required-reason API, from the PrivacyInfo.xcprivacy
@@ -440,41 +475,330 @@ const RRA_DEPS = {
 };
 const EXPO_PRIVACY_DOC = 'https://docs.expo.dev/guides/apple-privacy/';
 
+// Google Play restricted permissions that need a Play Console declaration
+// (Play Console Help pages, read 2026-12-02).
+const PLAY_RESTRICTED = [
+  {
+    match: (n) => ['READ_SMS', 'RECEIVE_SMS', 'SEND_SMS', 'WRITE_SMS', 'RECEIVE_MMS', 'RECEIVE_WAP_PUSH', 'READ_CALL_LOG', 'WRITE_CALL_LOG', 'PROCESS_OUTGOING_CALLS'].includes(n),
+    form: 'the Permissions Declaration Form (SMS / Call Log)', policy: 'SMS and Call Log permissions', topic: 'play-sms-call-log',
+    why: 'Google Play allows SMS and Call Log permissions only for an app\'s core function, mostly as the default SMS, phone or assistant handler: "you must declare any Call Log or SMS permissions directly through Google Play Console. Apps that fail to meet policy requirements or lack a Permissions Declaration Form may be removed from Google Play."',
+    ref: 'https://support.google.com/googleplay/android-developer/answer/9047303',
+  },
+  {
+    match: (n) => n === 'MANAGE_EXTERNAL_STORAGE',
+    form: 'the Permissions Declaration Form (All files access)', policy: 'All files access', topic: 'play-all-files',
+    why: 'Google Play allows All files access only when the app "cannot effectively make use of" scoped storage, and you "will be required to declare this ... using the Permissions Declaration Form in Play Console".',
+    ref: 'https://support.google.com/googleplay/android-developer/answer/10467955',
+  },
+  {
+    match: (n) => n === 'QUERY_ALL_PACKAGES',
+    form: 'the Permissions Declaration Form (package visibility)', policy: 'QUERY_ALL_PACKAGES', topic: 'play-restricted',
+    why: 'Google Play allows broad package visibility only for approved uses, and you "will be required to declare this ... using the Permissions Declaration Form in Play Console".',
+    ref: 'https://support.google.com/googleplay/android-developer/answer/10158779',
+  },
+  {
+    match: (n) => n === 'REQUEST_INSTALL_PACKAGES',
+    form: 'the Permissions Declaration Form (REQUEST_INSTALL_PACKAGES)', policy: 'REQUEST_INSTALL_PACKAGES', topic: 'play-restricted',
+    why: 'Google Play allows installing other packages only for approved core uses, and you "will be required to declare this ... using the Permissions Declaration Form in Play Console".',
+    ref: 'https://support.google.com/googleplay/android-developer/answer/12085295',
+  },
+  {
+    match: (n) => n === 'ACCESS_BACKGROUND_LOCATION',
+    form: 'the location permissions declaration (with a video demonstration)', policy: 'background location', topic: 'play-background-location',
+    why: 'Google Play reviews background location separately: it needs a Permissions Declaration Form, a video demonstration, a prominent in-app disclosure and a privacy policy, and is approved only for a core feature that clearly benefits the user.',
+    ref: 'https://support.google.com/googleplay/android-developer/answer/9799150',
+  },
+  {
+    match: (n) => n === 'USE_EXACT_ALARM',
+    form: 'the exact alarm declaration', policy: 'Exact Alarm permission', topic: 'play-restricted',
+    why: 'Google Play: "USE_EXACT_ALARM is a restricted permission and apps must only declare this permission if their core functionality supports the need for an exact alarm" (alarm, timer, calendar apps). Others should use SCHEDULE_EXACT_ALARM, which the user grants.',
+    ref: 'https://support.google.com/googleplay/android-developer/answer/13161072',
+  },
+  {
+    match: (n) => n === 'USE_FULL_SCREEN_INTENT',
+    form: 'the full-screen intent declaration', policy: 'full-screen intent', topic: 'play-restricted',
+    why: 'Google Play: "If you use the USE_FULL_SCREEN_INTENT permission, you are required to complete the Play Console declaration"; only calling and alarm apps get it by default on Android 14+.',
+    ref: 'https://support.google.com/googleplay/android-developer/answer/13392821',
+  },
+  {
+    match: (n) => /^FOREGROUND_SERVICE_[A-Z_]+$/.test(n),
+    form: 'the foreground service declaration (App content page)', policy: 'foreground service types', topic: 'play-restricted',
+    why: 'Google Play: when the app targets Android 14 or later "you\'ll need to declare any foreground service types that you use" in Play Console, with a description and a video for each.',
+    ref: 'https://support.google.com/googleplay/android-developer/answer/13392821',
+  },
+  {
+    match: (n) => n === 'READ_MEDIA_IMAGES' || n === 'READ_MEDIA_VIDEO',
+    form: 'the Photo and video permissions declaration', policy: 'Photo and Video Permissions', topic: 'play-photo-video',
+    why: 'Google Play: apps targeting Android 13+ "may only request the READ_MEDIA_IMAGES and READ_MEDIA_VIDEO permissions if system pickers (like the Android Photo Picker) are not sufficient", and must "submit a Play Console declaration".',
+    ref: 'https://support.google.com/googleplay/android-developer/answer/14115180',
+  },
+];
+
+const IPAD_ORIENTATIONS = ['UIInterfaceOrientationPortrait', 'UIInterfaceOrientationPortraitUpsideDown', 'UIInterfaceOrientationLandscapeLeft', 'UIInterfaceOrientationLandscapeRight'];
+
+// Package names checked on npm / pub.dev, 2026-12-02. Only libraries whose
+// sole job is the named thing; generic OAuth or multi-provider auth libraries
+// (expo-auth-session, react-native-app-auth, Firebase Auth) are not listed.
+const SIWA_DEPS = ['expo-apple-authentication', '@invertase/react-native-apple-authentication', 'react-native-apple-authentication', '@capacitor-community/apple-sign-in', 'sign_in_with_apple', 'the_apple_sign_in'];
+const SOCIAL_LOGIN_DEPS = ['@react-native-google-signin/google-signin', 'google_sign_in', 'flutter_facebook_auth', '@codetrix-studio/capacitor-google-auth'];
+const TRACKING_SDKS = ['react-native-google-mobile-ads', 'google_mobile_ads', 'react-native-fbsdk-next', 'facebook_app_events', 'react-native-appsflyer', 'appsflyer_sdk', 'react-native-adjust'];
+const PAYMENT_SDKS = ['@stripe/stripe-react-native', 'flutter_stripe', '@capacitor-community/stripe', 'react-native-razorpay', 'razorpay_flutter', 'react-native-paypal', 'react-native-braintree'];
+const IAP_DEPS = ['react-native-iap', 'expo-iap', 'react-native-purchases', 'purchases_flutter', 'in_app_purchase', '@revenuecat/purchases-capacitor', 'cordova-plugin-purchase', 'expo-in-app-purchases'];
+
+/** XML comments replaced by spaces, so offsets and line numbers still match. */
+const blankXmlComments = (t) => t.replace(/<!--[\s\S]*?-->/g, (m) => m.replace(/[^\n]/g, ' '));
+const xmlAttr = (tag, name) => { const m = new RegExp(`(?:^|\\s)${name.replace(':', '\\:')}\\s*=\\s*"([^"]*)"`).exec(tag); return m ? m[1] : undefined; };
+const lineAt = (text, index) => text.slice(0, index).split('\n').length;
+
 // ---------------------------------------------------------------------------
 // The check
 // ---------------------------------------------------------------------------
 const SEVERITY_ORDER = { blocker: 0, warning: 1, info: 2 };
+
+// ---------------------------------------------------------------------------
+// Git: which files are committed (read from .git/index, never by running git)
+// ---------------------------------------------------------------------------
+/** Paths in a git index file (versions 2-4, SHA-1), or null if unreadable. */
+export function parseGitIndex(buf) {
+  try {
+    if (!buf || buf.length < 12 || buf.toString('latin1', 0, 4) !== 'DIRC') return null;
+    const ver = buf.readUInt32BE(4);
+    const n = buf.readUInt32BE(8);
+    if (ver < 2 || ver > 4) return null;
+    const paths = [];
+    let off = 12;
+    let prev = '';
+    for (let i = 0; i < n; i++) {
+      const start = off;
+      off += 40 + 20; // stat data, object id
+      const flags = buf.readUInt16BE(off);
+      off += 2;
+      if (ver >= 3 && (flags & 0x4000)) off += 2;
+      if (ver === 4) {
+        let c = buf[off++];
+        let strip = c & 127;
+        while (c & 128) { c = buf[off++]; strip = ((strip + 1) << 7) | (c & 127); }
+        const nul = buf.indexOf(0, off);
+        if (nul < 0) return null;
+        const path = prev.slice(0, prev.length - strip) + buf.toString('utf8', off, nul);
+        off = nul + 1;
+        paths.push(path);
+        prev = path;
+      } else {
+        const nul = buf.indexOf(0, off);
+        if (nul < 0) return null;
+        paths.push(buf.toString('utf8', off, nul));
+        off = start + (((off - start) + (nul - off) + 8) & ~7);
+      }
+      if (off > buf.length) return null;
+    }
+    return paths;
+  } catch { return null; }
+}
+
+/** { top, tracked } for the git work tree that holds `dir`, or null. */
+function gitTracked(dir) {
+  let d;
+  try { d = realpathSync(dir); } catch { return null; }
+  for (let i = 0; i < 64; i++) {
+    const dot = join(d, '.git');
+    let gitDir = null;
+    try {
+      const st = statSync(dot);
+      if (st.isDirectory()) gitDir = dot;
+      else if (st.isFile()) {
+        const m = /^gitdir:\s*(.+)$/m.exec(readFileSync(dot, 'utf8'));
+        if (m) gitDir = resolve(d, m[1].trim());
+      }
+    } catch { /* not here */ }
+    if (gitDir) {
+      let buf = null;
+      try { buf = readFileSync(join(gitDir, 'index')); } catch { return null; }
+      const paths = parseGitIndex(buf);
+      return paths ? { top: d, tracked: new Set(paths) } : null;
+    }
+    const up = resolve(d, '..');
+    if (up === d) return null;
+    d = up;
+  }
+  return null;
+}
+
+// ---------------------------------------------------------------------------
+// Finding the mobile apps under a folder (a monorepo root holds several)
+// ---------------------------------------------------------------------------
+const MOBILE_JS_DEPS = ['react-native', 'expo', '@capacitor/core', 'cordova-ios', 'cordova-android'];
+const depsOf = (pkg, dev = true) => ({ ...(pkg && pkg.dependencies), ...(pkg && pkg.optionalDependencies), ...(dev && pkg && pkg.devDependencies) });
+
+/** Folders (relative, '' = the root itself) that hold a mobile app project. */
+export function discoverApps(root, files, dirs) {
+  const fileSet = new Set(files);
+  const candidates = new Set();
+  const parent = (rel) => (rel.includes('/') ? rel.slice(0, rel.lastIndexOf('/')) : '');
+  const at = (d, name) => (d ? `${d}/${name}` : name);
+  for (const f of files) {
+    const name = basename(f);
+    const d = parent(f);
+    if (/^capacitor\.config\.(json|ts|js)$/.test(name) && !/(^|\/)(ios|android)\//.test(f)) candidates.add(d);
+    else if (name === 'app.json') {
+      const j = readJson(root, f);
+      if (j && typeof j.expo === 'object' && j.expo) candidates.add(d);
+    } else if (name === 'pubspec.yaml') {
+      const t = readText(root, f) || '';
+      if (/^\s*flutter\s*:/m.test(t) && (fileSet.has(at(d, 'lib/main.dart')) || dirs.some((x) => x.startsWith(at(d, 'ios/')) || x.startsWith(at(d, 'android/'))) || files.some((x) => x.startsWith(at(d, 'android/'))))) candidates.add(d);
+    } else if (name === 'config.xml' && /<widget\b/.test(readText(root, f) || '')) candidates.add(d);
+    else if (name === 'package.json') {
+      const deps = depsOf(readJson(root, f));
+      if (MOBILE_JS_DEPS.some((k) => k in deps) && (dirs.some((x) => x.startsWith(at(d, 'ios/')) && x.endsWith('.xcodeproj')) || files.some((x) => x.startsWith(at(d, 'android/')) && /\.gradle(\.kts)?$/.test(x)))) candidates.add(d);
+    } else if (/^build\.gradle(\.kts)?$/.test(name) && /(^|\/)app$/.test(d) && files.some((x) => parent(x) === parent(d) && /^settings\.gradle(\.kts)?$/.test(basename(x)))) {
+      candidates.add(parent(d) === '' ? '' : parent(d)); // native Android: <proj>/settings.gradle + <proj>/app/build.gradle
+    }
+  }
+  for (const x of dirs) {
+    if (!x.endsWith('.xcodeproj')) continue;
+    // Native iOS; a macOS-only project is not a mobile app.
+    const pbx = readText(root, `${x}/project.pbxproj`) || '';
+    if (/SDKROOT = macosx;/.test(pbx) && !/SDKROOT = (iphoneos|"?iphoneos)/.test(pbx)) continue;
+    candidates.add(parent(x));
+  }
+  // An app's own ios/ and android/ folders are part of it, not separate apps.
+  const sorted = [...candidates].sort((a, b) => a.length - b.length);
+  const apps = [];
+  for (const c of sorted) if (!apps.some((a) => a === '' || c === a || c.startsWith(`${a}/`))) apps.push(c);
+  return apps.sort();
+}
+
+/** The files of one app, relative to it, without nested workspaces that are not part of it. */
+function appView(tree, app, root) {
+  const pre = app ? `${app}/` : '';
+  const files = app ? tree.files.filter((f) => f.startsWith(pre)).map((f) => f.slice(pre.length)) : tree.files.slice();
+  const dirs = app ? tree.dirs.filter((f) => f.startsWith(pre)).map((f) => f.slice(pre.length)) : tree.dirs.slice();
+  // A nested package (its own package.json, outside ios/ and android/) is a
+  // separate workspace, such as a server, unless it carries native code for the app.
+  const fileSet = new Set(files);
+  const foreign = [];
+  for (const f of files) {
+    if (basename(f) !== 'package.json' || !f.includes('/')) continue;
+    const d = f.slice(0, f.lastIndexOf('/'));
+    if (/(^|\/)(ios|android)(\/|$)/.test(d)) continue;
+    if (fileSet.has(`${d}/expo-module.config.json`) || files.some((x) => x.startsWith(`${d}/ios/`) || x.startsWith(`${d}/android/`))) continue;
+    foreign.push(`${d}/`);
+  }
+  const keep = (f) => !foreign.some((d) => f.startsWith(d));
+  return { files: files.filter(keep), dirs: dirs.filter(keep), excluded: foreign.map((d) => d.slice(0, -1)) };
+}
 
 export function runPrecheck(dir, { now = new Date(), medium = 'cli' } = {}) {
   const root = resolve(dir || '.');
   const st = (() => { try { return statSync(root); } catch { return null; } })();
   if (!st || !st.isDirectory()) throw new Error(`Not a directory: ${root}`);
 
-  const { files, dirs, truncated } = walk(root);
-  const has = (rel) => files.includes(rel);
+  const tree = walk(root);
+  const git = gitTracked(root);
+  let realRoot = root;
+  try { realRoot = realpathSync(root); } catch { /* keep */ }
+  // Local workspace packages by name, so an app's `workspace:` dependencies count as evidence.
+  const workspaces = new Map();
+  for (const f of tree.files) {
+    if (basename(f) !== 'package.json') continue;
+    const j = readJson(root, f);
+    if (j && typeof j.name === 'string') workspaces.set(j.name, j);
+  }
+  const apps = discoverApps(root, tree.files, tree.dirs);
+  const multi = apps.length > 1 || (apps.length === 1 && apps[0] !== '');
+  const notes = [];
+  const results = [];
+  for (const app of apps.length ? apps : ['']) {
+    const view = appView(tree, app, root);
+    const appRoot = app ? join(root, app) : root;
+    const isTracked = git
+      ? (rel) => git.tracked.has(relative(git.top, join(realRoot, app, rel)).split(sep).join('/'))
+      : null;
+    const r = checkApp(appRoot, view, { now, isTracked, workspaces });
+    const prefix = app ? `${app}/` : '';
+    for (const f of r.findings) {
+      f.app = app || '.';
+      if (prefix && !f.file.startsWith('(')) f.file = prefix + f.file;
+    }
+    results.push({ path: app || '.', ...r });
+  }
+  if (multi && apps.length > 1) notes.push(`Found ${apps.length} mobile apps; each was checked on its own.`);
+  if (tree.truncated) notes.push(`Stopped after ${MAX_ENTRIES} files; point the check at the app folder for a complete result.`);
+  const findings = results.flatMap((r) => r.findings);
+  for (const r of results) for (const n of r.notes) notes.push(multi ? `${r.path}: ${n}` : n);
+  findings.sort((a, b) => SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity]);
+  for (const f of findings) {
+    const u = learnMoreUrl(f.topic || f.id, f.id, medium);
+    if (u) f.learn_more = u;
+    delete f.topic;
+  }
+  const count = (list, s) => list.filter((f) => f.severity === s).length;
+  const union = (k) => [...new Set(results.flatMap((r) => r[k]))];
+  return {
+    tool: 'mavenhandle-app-store-precheck',
+    version: VERSION,
+    root,
+    projectTypes: union('projectTypes'),
+    platforms: ['ios', 'android'].filter((p) => union('platforms').includes(p)),
+    webWrapper: results.some((r) => r.webWrapper),
+    summary: { blockers: count(findings, 'blocker'), warnings: count(findings, 'warning'), info: count(findings, 'info'), filesScanned: tree.files.length },
+    apps: results.map((r) => ({
+      path: r.path, projectTypes: r.projectTypes, platforms: r.platforms,
+      summary: { blockers: count(r.findings, 'blocker'), warnings: count(r.findings, 'warning'), info: count(r.findings, 'info') },
+    })),
+    findings,
+    notes,
+    more: moreInfo(medium),
+  };
+}
+
+function checkApp(root, view, { now, isTracked, workspaces }) {
+  const { files, dirs } = view;
+  const fileSet = new Set(files);
+  const has = (rel) => fileSet.has(rel);
   const byName = (name) => files.filter((f) => basename(f) === name);
   const findings = [];
   const notes = [];
   const add = (f) => findings.push(f);
 
   // --- dependencies (names only) -------------------------------------------
+  // depNames: everything the project lists, for "is this capability used" evidence.
+  // runtimeDeps: what ships in the app (no devDependencies), for rules that
+  // fire because a library is present.
   const depNames = new Set();
+  const runtimeDeps = new Set();
+  const rootPkg = readJson(root, 'package.json') || {};
+  const rootDeps = depsOf(rootPkg);
+  for (const n of Object.keys(depsOf(rootPkg, false))) runtimeDeps.add(n);
   for (const f of byName('package.json')) {
     const j = readJson(root, f);
     if (!j) continue;
-    for (const k of ['dependencies', 'devDependencies', 'optionalDependencies']) for (const n of Object.keys(j[k] || {})) depNames.add(n);
+    for (const n of Object.keys(depsOf(j))) depNames.add(n);
+    if (f !== 'package.json' && !/(^|\/)(ios|android)\//.test(f)) for (const n of Object.keys(depsOf(j, false))) runtimeDeps.add(n);
   }
-  const rootPkg = readJson(root, 'package.json') || {};
-  const rootDeps = { ...(rootPkg.dependencies || {}), ...(rootPkg.devDependencies || {}) };
+  // Local workspace packages the app depends on (one level of `workspace:` links).
+  for (const n of Object.keys(rootDeps)) {
+    const w = workspaces && workspaces.get(n);
+    if (w && w !== rootPkg) for (const d of Object.keys(depsOf(w))) depNames.add(d);
+  }
   for (const f of byName('pubspec.yaml')) {
     const t = readText(root, f) || '';
-    for (const m of t.matchAll(/^\s{2}([a-z0-9_]+)\s*:/gm)) depNames.add(m[1]);
+    let section = '';
+    for (const line of t.split(/\r?\n/)) {
+      const top = /^([a-z_]+)\s*:/.exec(line);
+      if (top) { section = top[1]; continue; }
+      const m = /^\s{2}([a-z0-9_]+)\s*:/.exec(line);
+      if (!m) continue;
+      depNames.add(m[1]);
+      if (section === 'dependencies') runtimeDeps.add(m[1]);
+    }
   }
-  for (const f of byName('Podfile')) for (const m of (readText(root, f) || '').matchAll(/^\s*pod\s+['"]([^'"]+)/gm)) depNames.add(m[1]);
-  for (const f of files.filter((x) => x.endsWith('.pbxproj'))) for (const m of (readText(root, f) || '').matchAll(/repositoryURL\s*=\s*"?([^";]+)/g)) depNames.add(m[1]);
-  for (const f of byName('Package.swift')) for (const m of (readText(root, f) || '').matchAll(/\.package\([^)]*url:\s*"([^"]+)"/g)) depNames.add(m[1]);
+  const both = (n) => { depNames.add(n); runtimeDeps.add(n); };
+  for (const f of byName('Podfile')) for (const m of (readText(root, f) || '').matchAll(/^\s*pod\s+['"]([^'"]+)/gm)) both(m[1]);
+  for (const f of files.filter((x) => x.endsWith('.pbxproj'))) for (const m of (readText(root, f) || '').matchAll(/repositoryURL\s*=\s*"?([^";]+)/g)) both(m[1]);
+  for (const f of byName('Package.swift')) for (const m of (readText(root, f) || '').matchAll(/\.package\([^)]*url:\s*"([^"]+)"/g)) both(m[1]);
   const cordovaXml = has('config.xml') ? readText(root, 'config.xml') : null;
-  if (cordovaXml) for (const m of cordovaXml.matchAll(/<plugin\s+name="([^"]+)"/g)) depNames.add(m[1]);
+  if (cordovaXml) for (const m of cordovaXml.matchAll(/<plugin\s+name="([^"]+)"/g)) both(m[1]);
 
   // --- Expo config (static app.json only; app.config.js is never run) ------
   const appJson = readJson(root, 'app.json');
@@ -679,7 +1003,11 @@ export function runPrecheck(dir, { now = new Date(), medium = 'cli' } = {}) {
       id: 'missing-usage-description', severity: unsure ? 'warning' : 'blocker',
       file: managedExpo ? 'app.json' : (plists.find((p) => !p.expo && !p.buildSettings) || plists.find((p) => !p.expo) || { file: 'Info.plist' }).file,
       what: `${by.join(', ')} ${by.length === 1 ? 'needs' : 'need'} ${key}, but no ${managedExpo ? 'app.json setting (ios.infoPlist or a config plugin option)' : 'Info.plist'} declares it.${unsure ? ' (app.config.js/ts was not read and may set it.)' : ''}`,
-      why: `Apple: "This key is required if your app uses APIs that access" the protected resource. App Store Connect reports ITMS-90683 (Missing Purpose String in Info.plist) for the build, and the app fails or crashes when it asks for access.`,
+      why: key === 'NSFaceIDUsageDescription'
+        ? 'Apple: "This key is required if your app uses APIs that access Face ID", and (LocalAuthentication) "Otherwise, authorization requests may fail." The library\'s own README says the same; App Review sees a Face ID login that does not work.'
+        : key === 'NSUserTrackingUsageDescription'
+          ? 'Apple: "This key is required. Your app crashes if it attempts to use the AppTrackingTransparency framework without including the key."'
+          : `Apple: "This key is required if your app uses APIs that access" the protected resource. App Store Connect reports ITMS-90683 (Missing Purpose String in Info.plist) for the build, and the app fails or crashes when it asks for access.`,
       fix: managedExpo
         ? `Add it in app.json: ${optHint ? `the plugin entry ${optHint} or ` : ''}expo.ios.infoPlist.${key}, with a sentence saying what the app does with it. Then rebuild.`
         : `Add <key>${key}</key> with a string that says what the app does with it to the app target's Info.plist${isCapacitor ? ' (ios/App/App/Info.plist), then `npx cap sync`' : isFlutter ? ' (ios/Runner/Info.plist)' : ''}.`,
@@ -809,6 +1137,211 @@ export function runPrecheck(dir, { now = new Date(), medium = 'cli' } = {}) {
     });
   }
 
+  // --- Android manifests the app ships (src/main only; debug/test never ship)
+  const androidManifests = files.filter((f) => /(^|\/)src\/main\/AndroidManifest\.xml$/.test(f));
+  const manifestText = new Map(androidManifests.map((f) => [f, readText(root, f) || '']));
+
+  // --- rule: android:exported missing on a component with an intent-filter --
+  const targetMax = targets.length ? Math.max(...targets.map((t) => t.value)) : null;
+  for (const [f, raw] of manifestText) {
+    const t = blankXmlComments(raw);
+    const re = /<(activity|service|receiver)\b([^>]*?)(\/>|>([\s\S]*?)<\/\1\s*>)/g;
+    let m;
+    while ((m = re.exec(t))) {
+      const tag = m[2];
+      const body = m[4] || '';
+      if (!/<intent-filter\b/.test(body) || /\bandroid:exported\s*=/.test(tag)) continue;
+      if (/\btools:node\s*=\s*"(remove|removeAll)"/.test(tag)) continue;
+      const name = xmlAttr(tag, 'android:name') || `(unnamed ${m[1]})`;
+      const old = targetMax != null && targetMax < 31;
+      add({
+        id: 'android-exported-missing', severity: old ? 'warning' : 'blocker', file: f, line: lineAt(raw, m.index),
+        what: `<${m[1]} android:name="${name}"> has an <intent-filter> but no android:exported attribute.`,
+        why: old
+          ? `Android: apps that target Android 12 or higher must set android:exported on activities, services and receivers that use intent filters. This app targets ${targetMax}, and Google Play requires a much higher target, so raising it turns this into a build failure ("Manifest merger failed").`
+          : 'Android: "If an activity, service, or broadcast receiver uses intent filters and doesn\'t have an explicitly-declared value for android:exported, your app can\'t be installed on a device that runs Android 12 or higher." The build fails with "Manifest merger failed".',
+        fix: `Add android:exported="true" if other apps or the launcher must start it (the LAUNCHER activity, deep links), otherwise android:exported="false".`,
+        guideline: 'Android 12 behavior changes (safer component exporting)',
+        ref: 'https://developer.android.com/about/versions/12/behavior-changes-12#exported',
+      });
+    }
+  }
+
+  // --- rule: Play restricted permissions that need a Play Console declaration
+  const declaredPerms = new Map(); // short name -> { file, line }
+  const removedPerms = new Set();
+  for (const [f, raw] of manifestText) {
+    const t = blankXmlComments(raw);
+    for (const m of t.matchAll(/<uses-permission(?:-sdk-23)?\b([^>]*?)\/?>/g)) {
+      const name = (xmlAttr(m[1], 'android:name') || '').replace(/^android\.permission\./, '');
+      if (!name) continue;
+      if (/\btools:node\s*=\s*"remove"/.test(m[1])) removedPerms.add(name);
+      else if (!declaredPerms.has(name)) declaredPerms.set(name, { file: f, line: lineAt(raw, m.index) });
+    }
+  }
+  if (!androidManifests.length && expo && expo.android && Array.isArray(expo.android.permissions)) {
+    const blocked = new Set((Array.isArray(expo.android.blockedPermissions) ? expo.android.blockedPermissions : []).map((p) => String(p).replace(/^android\.permission\./, '')));
+    for (const p of expo.android.permissions) {
+      const name = String(p).replace(/^android\.permission\./, '');
+      if (!blocked.has(name) && !declaredPerms.has(name)) declaredPerms.set(name, { file: 'app.json' });
+    }
+  }
+  for (const rule of PLAY_RESTRICTED) {
+    const hits = [...declaredPerms].filter(([n]) => !removedPerms.has(n) && rule.match(n));
+    if (!hits.length) continue;
+    const first = hits[0][1];
+    add({
+      id: 'play-restricted-permission', severity: 'warning', file: first.file, ...(first.line ? { line: first.line } : {}), topic: rule.topic,
+      what: `${first.file === 'app.json' ? 'app.json android.permissions requests' : 'The app manifest declares'} ${hits.map(([n]) => n).join(', ')}, which Google Play restricts.`,
+      why: rule.why,
+      fix: `Keep it only if it is core to the app, and complete ${rule.form} in Play Console before you submit. Otherwise delete the line; if a library merges it back in, add <uses-permission android:name="android.permission.${hits[0][0]}" tools:node="remove" /> to the app manifest.`,
+      guideline: `Google Play policy: ${rule.policy}`,
+      ref: rule.ref,
+    });
+  }
+
+  // --- rule: iPad orientations (multitasking) ------------------------------
+  if (ios) {
+    const seen = new Set();
+    for (const pbx of files.filter((x) => x.endsWith('.pbxproj'))) {
+      const projDir = pbx.split('/').slice(0, -2).join('/');
+      const text = readText(root, pbx) || '';
+      for (const b of text.matchAll(/buildSettings\s*=\s*\{([\s\S]*?)\n\s*\};/g)) {
+        const set = {};
+        for (const m of b[1].matchAll(/^\s*"?([A-Za-z0-9_]+)(?:\[[^\]]*\])?"?\s*=\s*("(?:[^"\\]|\\.)*"|[^;]*);/gm)) if (!(m[1] in set)) set[m[1]] = m[2].replace(/^"|"$/g, '').trim();
+        if (!/(^|[^0-9])2([^0-9]|$)/.test(set.TARGETED_DEVICE_FAMILY || '')) continue;
+        if (set.TEST_HOST || set.BUNDLE_LOADER || /macosx|watch|appletv|xr/.test(set.SDKROOT || '')) continue;
+        const infoRel = set.INFOPLIST_FILE ? set.INFOPLIST_FILE.replace(/^\$[({]SRCROOT[)}]\//, '') : null;
+        const infoPath = infoRel ? (projDir ? `${projDir}/${infoRel}` : infoRel) : null;
+        const p = infoPath ? plists.find((x) => x.file === infoPath) : null;
+        if (infoPath && !p) continue; // cannot read it: say nothing
+        if (!p && set.GENERATE_INFOPLIST_FILE !== 'YES') continue;
+        const dict = p ? p.dict : {};
+        if ('NSExtension' in dict || seen.has(infoPath || pbx)) continue;
+        seen.add(infoPath || pbx);
+        const gen = set.GENERATE_INFOPLIST_FILE === 'YES';
+        const split = (v) => (typeof v === 'string' ? v.split(/\s+/).filter(Boolean) : undefined);
+        const list = dict['UISupportedInterfaceOrientations~ipad']
+          ?? (gen ? split(set.INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad) : undefined)
+          ?? dict.UISupportedInterfaceOrientations
+          ?? (gen ? split(set.INFOPLIST_KEY_UISupportedInterfaceOrientations) : undefined);
+        if (!Array.isArray(list)) continue;
+        const missing = IPAD_ORIENTATIONS.filter((o) => !list.includes(o));
+        if (!missing.length) continue;
+        const fullScreen = dict.UIRequiresFullScreen === true || (gen && set.INFOPLIST_KEY_UIRequiresFullScreen === 'YES');
+        add({
+          id: 'ipad-orientations', severity: fullScreen ? 'info' : 'warning', file: infoPath || pbx,
+          what: `The app runs on iPad (TARGETED_DEVICE_FAMILY ${set.TARGETED_DEVICE_FAMILY}) but its iPad orientations leave out ${missing.map((o) => o.replace('UIInterfaceOrientation', '')).join(', ')}${fullScreen ? ', relying on UIRequiresFullScreen' : ' and UIRequiresFullScreen is not set'}.`,
+          why: fullScreen
+            ? 'Apple deprecated UIRequiresFullScreen in iPadOS 26, and from the iOS 27 SDK it no longer opts the app out of resizing (TN3192), so the restricted orientations stop being honoured.'
+            : 'Apple TN3192: a resizable iPad app "Supports all interface orientations". An iPad app with fewer than four orientations and no full-screen opt-out has been refused at upload as ITMS-90474 ("iPad Multitasking support requires these orientations").',
+          fix: 'List all four orientations under UISupportedInterfaceOrientations~ipad and lock individual screens in code if needed, or remove iPad (2) from TARGETED_DEVICE_FAMILY if the app is iPhone-only.',
+          guideline: 'Apple TN3192 (UIRequiresFullScreen deprecation)',
+          ref: 'https://developer.apple.com/documentation/technotes/tn3192-migrating-your-app-from-the-deprecated-uirequiresfullscreen-key',
+        });
+      }
+    }
+  }
+
+  // --- rule: third-party login without an equivalent option (4.8) ----------
+  const jsSources = sources.filter((x) => !x.native);
+  const appleSignIn = SIWA_DEPS.some((d) => runtimeDeps.has(d))
+    || files.some((f) => f.endsWith('.entitlements') && /com\.apple\.developer\.applesignin/.test(readText(root, f) || ''))
+    || !!(expo && expo.ios && (expo.ios.usesAppleSignIn === true || (expo.ios.entitlements && 'com.apple.developer.applesignin' in expo.ios.entitlements)))
+    || !!sourceMatches(/\bASAuthorizationAppleIDProvider\b|\bSignInWithAppleButton\b|\bsignInWithApple\b|\bAppleAuthProvider\b|OAuthProvider\(\s*['"]apple\.com['"]/);
+  if (ios && !appleSignIn) {
+    const social = SOCIAL_LOGIN_DEPS.filter((d) => runtimeDeps.has(d));
+    if (runtimeDeps.has('react-native-fbsdk-next')) {
+      const hit = jsSources.find((x) => /\bLoginManager\b|\bLoginButton\b/.test(x.text) && /react-native-fbsdk-next/.test(x.text));
+      if (hit) social.push(`react-native-fbsdk-next (Facebook Login in ${hit.file})`);
+    }
+    if (runtimeDeps.has('expo-auth-session')) {
+      const hit = jsSources.find((x) => /expo-auth-session\/providers\/(google|facebook)/.test(x.text));
+      if (hit) social.push(`expo-auth-session Google/Facebook provider (${hit.file})`);
+    }
+    if (social.length) {
+      add({
+        id: 'third-party-login-without-alternative', severity: 'warning', file: has('pubspec.yaml') && !has('package.json') ? 'pubspec.yaml' : 'package.json', topic: 'sign-in-with-apple',
+        what: `The app includes ${social.join(', ')} for sign-in, and nothing in the project adds Sign in with Apple or another equivalent login option.`,
+        why: 'Apple 4.8: apps that use a third-party or social login "to set up or authenticate the user\'s primary account" must also offer an equivalent login service that limits data collection to name and email, lets users keep their email private, and does not track for ads without consent. Not required when: the app exclusively uses your company\'s own account system; it requires an existing education or enterprise account; it uses a government or industry-backed citizen ID; it is a client for that specific third-party service; or it is an alternative app marketplace.',
+        fix: 'If the social login creates or signs in the user\'s primary account and no exception applies, add Sign in with Apple (it meets all three requirements) next to it, for example with expo-apple-authentication, @invertase/react-native-apple-authentication or sign_in_with_apple, plus the Sign in with Apple capability.',
+        guideline: 'Apple 4.8',
+        ref: `${GUIDELINES_URL}#login-services`,
+      });
+    }
+  }
+
+  // --- rule: ads / attribution SDK without an ATT string --------------------
+  if (ios && !declaredKeys.has('NSUserTrackingUsageDescription') && !needed.has('NSUserTrackingUsageDescription')) {
+    const ads = TRACKING_SDKS.filter((d) => runtimeDeps.has(d));
+    if (ads.length) {
+      add({
+        id: 'tracking-sdk-without-att', severity: 'info', file: has('pubspec.yaml') && !has('package.json') ? 'pubspec.yaml' : 'package.json', topic: 'app-tracking-transparency',
+        what: `${ads.join(', ')} ${ads.length === 1 ? 'is' : 'are'} installed, and the app has no NSUserTrackingUsageDescription, so it can never ask for tracking permission.`,
+        why: 'Apple 5.1.2(i): "You must receive explicit permission from users via the App Tracking Transparency APIs to track their activity." These SDKs work without it (no IDFA; Google: "If you decide to include App Tracking Transparency"), so this is only a problem if the app or the SDK tracks users across other companies\' apps and websites.',
+        fix: 'If you use the IDFA or share data for cross-app ads, add NSUserTrackingUsageDescription and request permission with ATT before tracking. If you do not track, leave it out and answer the App Privacy questions to match.',
+        guideline: 'Apple 5.1.2(i)',
+        ref: 'https://developer.apple.com/documentation/apptrackingtransparency',
+      });
+    }
+  }
+
+  // --- rule: card / wallet payment SDK and no in-app purchase (3.1.1) -------
+  if (ios) {
+    const pay = PAYMENT_SDKS.filter((d) => runtimeDeps.has(d));
+    const iap = IAP_DEPS.some((d) => runtimeDeps.has(d)) || !!sourceMatches(/\bimport\s+StoreKit\b|@import\s+StoreKit\b|\bSKPaymentQueue\b|\bProduct\.products\s*\(/, true);
+    if (pay.length && !iap) {
+      add({
+        id: 'external-payments-without-iap', severity: 'warning', file: has('pubspec.yaml') && !has('package.json') ? 'pubspec.yaml' : 'package.json', topic: 'external-payments',
+        what: `The app takes payments with ${pay.join(', ')} and has no in-app purchase library or StoreKit code.`,
+        why: 'Apple 3.1.1: unlocking features or content in the app (subscriptions, premium content, in-game currency, a full version) "must use in-app purchase". 3.1.3(e): physical goods and services used outside the app must NOT use it. Stripe\'s SDK README says the same for digital products. On the United States storefront only, apps may also link out to other ways to pay (3.1.1(a)).',
+        fix: 'If the payments are for physical goods or real-world services (deliveries, bookings, rides), this is fine: say so in the review notes. If anything digital is sold in the app, sell it through in-app purchase (StoreKit, react-native-iap, expo-iap, RevenueCat or in_app_purchase).',
+        guideline: 'Apple 3.1.1, 3.1.3(e)',
+        ref: `${GUIDELINES_URL}#in-app-purchase`,
+      });
+    }
+  }
+
+  // --- rule: release signing material in the repository ---------------------
+  // Committed = tracked in the git index. Values are never read into the report.
+  const committed = (f) => (isTracked ? isTracked(f) : null);
+  const signing = [];
+  for (const f of files) {
+    const name = basename(f);
+    let kind = null;
+    if (/\.(jks|keystore)$/i.test(name) && name.toLowerCase() !== 'debug.keystore') kind = 'Android keystore';
+    else if (/\.p12$/i.test(name)) kind = 'certificate with its private key (.p12)';
+    else if (/\.p8$/i.test(name)) kind = 'Apple private key (.p8: App Store Connect API, APNs or Sign in with Apple)';
+    else if (/\.mobileprovision$/i.test(name)) kind = 'provisioning profile (not a secret by itself)';
+    else if (name === 'key.properties' && /^\s*(storePassword|keyPassword)\s*=\s*\S/m.test(readText(root, f) || '')) kind = 'signing passwords (key.properties)';
+    else if (name === 'gradle.properties') {
+      const keys = [...(readText(root, f) || '').matchAll(/^\s*([A-Za-z0-9_.]*(?:STORE_PASSWORD|KEY_PASSWORD|storePassword|keyPassword)[A-Za-z0-9_.]*)\s*[=:]\s*\S/gm)].map((m) => m[1]);
+      if (keys.length) kind = `signing passwords in gradle.properties (${keys.join(', ')})`;
+    } else if (name.endsWith('.json') && name !== 'package.json') {
+      const t = readText(root, f) || '';
+      if (/"type"\s*:\s*"service_account"/.test(t) && /"private_key"\s*:\s*"-----BEGIN/.test(t)) kind = 'Google service account key with a private_key';
+    } else if (/^build\.gradle(\.kts)?$/.test(name)) {
+      const pw = [...(readText(root, f) || '').matchAll(/(?<![\w'"])(storePassword|keyPassword)[ \t]*(?:=[ \t]*)?["']([^"'$\n]+)["']/g)].filter((m) => m[2] !== 'android');
+      if (pw.length) kind = 'signing passwords written into build.gradle';
+    }
+    if (!kind) continue;
+    const c = committed(f);
+    if (c === false) continue; // present locally, not in git
+    signing.push({ f, kind, provisioning: /provisioning/.test(kind), known: c === true });
+  }
+  if (signing.length) {
+    const real = signing.filter((x) => !x.provisioning);
+    const known = signing.some((x) => x.known);
+    add({
+      id: 'signing-material-committed', severity: real.length && known ? 'warning' : 'info', file: signing[0].f, topic: 'signing',
+      what: `${known ? 'Committed to git' : 'In the project folder'}: ${signing.map((x) => `${x.f} (${x.kind})`).join('; ')}. (Values were not read into this report.)`,
+      why: 'Anyone with the repository can sign builds or call Apple and Google APIs as you. Flutter\'s docs: keep the keystore and key.properties "private; don\'t check it into public source control". Android: if an upload key is compromised you must request an upload key reset in Play Console.',
+      fix: `${known ? 'Remove them from git (git rm --cached, add to .gitignore) and rotate them if this repository is or was ever public or shared: reset the Play upload key, revoke the .p8/.p12 in Apple Developer, delete the service account key.' : 'Keep them out of version control (.gitignore) and in a secret store or CI secrets.'} The standard debug.keystore is fine.`,
+      guideline: 'Android app signing; Flutter deployment docs',
+      ref: 'https://developer.android.com/studio/publish/app-signing',
+    });
+  }
+
   // --- reminder: App Store Connect age-rating questions --------------------
   if (ios && now < new Date(`${ASC_AGE_RATING.due}T00:00:00Z`)) {
     add({
@@ -821,46 +1354,58 @@ export function runPrecheck(dir, { now = new Date(), medium = 'cli' } = {}) {
     });
   }
 
-  if (truncated) notes.push(`Stopped after ${MAX_ENTRIES} files; point the check at the app folder for a complete result.`);
-  findings.sort((a, b) => SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity]);
-  for (const f of findings) { const u = learnMoreUrl(f.id, medium); if (u) f.learn_more = u; }
-  const count = (s) => findings.filter((f) => f.severity === s).length;
   return {
-    tool: 'mavenhandle-app-store-precheck',
-    version: VERSION,
-    root,
     projectTypes: types,
     platforms: [ios && 'ios', android && 'android'].filter(Boolean),
     webWrapper,
-    summary: { blockers: count('blocker'), warnings: count('warning'), info: count('info'), filesScanned: files.length },
     findings,
     notes,
-    more: moreInfo(medium),
   };
 }
 
 // ---------------------------------------------------------------------------
 // Output
 // ---------------------------------------------------------------------------
+const plural = (n, w) => `${n} ${w}${n === 1 || w === 'info' ? '' : 's'}`;
+const countsText = (s) => `${plural(s.blockers, 'blocker')}, ${plural(s.warnings, 'warning')}, ${s.info} info`;
+const where = (f) => (f.line ? `${f.file}:${f.line}` : f.file);
+const detected = (x) => `${x.projectTypes.join(', ') || 'no mobile project found'}${x.platforms.length ? ` (${x.platforms.join(', ')})` : ''}`;
+/** Findings grouped by app, in the order apps were listed. */
+const byApp = (r) => {
+  const apps = r.apps && r.apps.length ? r.apps : [{ path: '.', projectTypes: r.projectTypes, platforms: r.platforms, summary: r.summary }];
+  return apps.map((a) => ({ ...a, findings: r.findings.filter((f) => (f.app || '.') === a.path) }));
+};
+const isMulti = (r) => !!(r.apps && (r.apps.length > 1 || (r.apps.length === 1 && r.apps[0].path !== '.')));
+
 export function formatReport(r, { color = false } = {}) {
   const c = (code, s) => (color ? `\x1b[${code}m${s}\x1b[0m` : s);
   const label = { blocker: c('1;31', 'BLOCKER'), warning: c('1;33', 'WARNING'), info: c('1;36', 'INFO   ') };
   const lines = [];
   lines.push(c('1', 'App Store / Google Play pre-check') + `  ${r.root}`);
-  lines.push(`Detected: ${r.projectTypes.join(', ') || 'no mobile project found'}${r.platforms.length ? ` (${r.platforms.join(', ')})` : ''}`);
+  const multi = isMulti(r);
+  const groups = byApp(r);
+  if (multi) {
+    lines.push(`Found ${plural(groups.length, 'app')}:`);
+    for (const g of groups) lines.push(`  ${g.path}  ${detected(g)}: ${countsText(g.summary)}`);
+  } else {
+    lines.push(`Detected: ${detected(r)}`);
+  }
   lines.push('');
   if (!r.findings.length) lines.push('No problems found by these checks.');
-  for (const f of r.findings) {
-    lines.push(`${label[f.severity]}  ${f.id}  ${c('2', f.file)}`);
-    lines.push(`  What: ${f.what}`);
-    lines.push(`  Why:  ${f.why} [${f.guideline}]`);
-    lines.push(`  Fix:  ${f.fix}`);
-    if (f.learn_more) lines.push(`  More: ${f.learn_more}`);
-    lines.push('');
+  for (const g of groups) {
+    if (multi && g.findings.length) { lines.push(c('1', `== ${g.path} ==`)); lines.push(''); }
+    for (const f of g.findings) {
+      lines.push(`${label[f.severity]}  ${f.id}  ${c('2', where(f))}`);
+      lines.push(`  What: ${f.what}`);
+      lines.push(`  Why:  ${f.why} [${f.guideline}]`);
+      lines.push(`  Fix:  ${f.fix}`);
+      if (f.learn_more) lines.push(`  More: ${f.learn_more}`);
+      lines.push('');
+    }
   }
   for (const n of r.notes) lines.push(`Note: ${n}`);
   const s = r.summary;
-  lines.push(`${s.blockers} blocker${s.blockers === 1 ? '' : 's'}, ${s.warnings} warning${s.warnings === 1 ? '' : 's'}, ${s.info} info. Ran locally on ${s.filesScanned} files; nothing was uploaded.`);
+  lines.push(`${countsText(s)}. Ran locally on ${s.filesScanned} files; nothing was uploaded.`);
   lines.push(closingLine(r.more && r.more.url ? new URL(r.more.url).searchParams.get('utm_medium') : 'cli'));
   return lines.join('\n');
 }
@@ -871,10 +1416,10 @@ export function formatReport(r, { color = false } = {}) {
 const TOOL = {
   name: 'precheck_app',
   title: 'App Store pre-check',
-  description: 'Check a local mobile app project (Xcode, Capacitor, Cordova, Expo/React Native, Flutter, Android) for common App Store and Google Play rejection causes: missing or default Info.plist purpose strings (ITMS-90683), privacy manifest gaps, remote website loaders (2.5.19), open ATS, Play target API level. Reads files only, runs locally, needs no account.',
+  description: 'Check a local mobile app project (Xcode, Capacitor, Cordova, Expo/React Native, Flutter, Android), or a monorepo root holding several, for common App Store and Google Play rejection causes: missing or default Info.plist purpose strings (ITMS-90683), privacy manifest gaps, remote website loaders (2.5.19), open ATS, social login without Sign in with Apple (4.8), payments without in-app purchase (3.1.1), iPad orientations, android:exported, Play restricted permissions, committed signing keys, Play target API level. Reads files only, runs locally, needs no account.',
   inputSchema: {
     type: 'object',
-    properties: { path: { type: 'string', description: 'Absolute path to the app project folder.' } },
+    properties: { path: { type: 'string', description: 'Absolute path to the app project folder or a monorepo root.' } },
     required: ['path'],
     additionalProperties: false,
   },
@@ -978,19 +1523,29 @@ const mdCell = (s) => String(s).replace(/\|/g, '\\|').replace(/\r?\n/g, ' ');
 export function formatMarkdown(r) {
   const s = r.summary;
   const icon = { blocker: 'Blocker', warning: 'Warning', info: 'Info' };
+  const multi = isMulti(r);
+  const groups = byApp(r);
   const lines = [];
   lines.push('## App Store / Google Play pre-check');
   lines.push('');
-  lines.push(`Detected: ${r.projectTypes.join(', ') || 'no mobile project found'}${r.platforms.length ? ` (${r.platforms.join(', ')})` : ''}. **${s.blockers} blocker${s.blockers === 1 ? '' : 's'}, ${s.warnings} warning${s.warnings === 1 ? '' : 's'}, ${s.info} info.**`);
+  if (multi) {
+    lines.push(`**${countsText(s)}** across ${plural(groups.length, 'app')}:`);
+    lines.push('');
+    for (const g of groups) lines.push(`- \`${mdCell(g.path)}\` ${detected(g)}: ${countsText(g.summary)}`);
+  } else {
+    lines.push(`Detected: ${detected(r)}. **${countsText(s)}.**`);
+  }
   lines.push('');
   if (!r.findings.length) lines.push('No problems found by these checks.');
-  else {
+  for (const g of groups) {
+    if (!g.findings.length) continue;
+    if (multi) { lines.push(`### ${mdCell(g.path)}`); lines.push(''); }
     lines.push('| Severity | Check | File | What |');
     lines.push('|---|---|---|---|');
-    for (const f of r.findings) lines.push(`| ${icon[f.severity]} | \`${f.id}\` | \`${mdCell(f.file)}\` | ${mdCell(f.what)} |`);
+    for (const f of g.findings) lines.push(`| ${icon[f.severity]} | \`${f.id}\` | \`${mdCell(where(f))}\` | ${mdCell(f.what)} |`);
     lines.push('');
-    for (const f of r.findings.filter((x) => x.severity !== 'info')) {
-      lines.push(`<details><summary>${icon[f.severity]}: <code>${f.id}</code> in <code>${mdCell(f.file)}</code></summary>`);
+    for (const f of g.findings.filter((x) => x.severity !== 'info')) {
+      lines.push(`<details><summary>${icon[f.severity]}: <code>${f.id}</code> in <code>${mdCell(where(f))}</code></summary>`);
       lines.push('');
       lines.push(`**Why:** ${f.why} [${f.guideline}]`);
       lines.push('');
@@ -999,9 +1554,9 @@ export function formatMarkdown(r) {
       lines.push('');
       lines.push('</details>');
     }
+    lines.push('');
   }
-  for (const n of r.notes) { lines.push(''); lines.push(`Note: ${n}`); }
-  lines.push('');
+  for (const n of r.notes) { lines.push(`Note: ${n}`); lines.push(''); }
   lines.push(`Ran locally on ${s.filesScanned} files; nothing was uploaded. ${closingLine(new URL(r.more.url).searchParams.get('utm_medium'))}`);
   return lines.join('\n');
 }
